@@ -24,6 +24,8 @@ type Store struct {
 	mu    sync.Mutex
 	seen  map[string]bool
 	subs  map[string]billing.Subscription
+	custs map[string]bool
+	refs  map[billing.ExternalRef]billing.Owner
 	queue []*entry
 	dead  []*entry
 	seq   int64
@@ -31,7 +33,8 @@ type Store struct {
 
 // New は空の Store を返す。
 func New() *Store {
-	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}}
+	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}, custs: map[string]bool{},
+		refs: map[billing.ExternalRef]billing.Owner{}}
 }
 
 func (s *Store) now() time.Time {
@@ -54,6 +57,16 @@ func (s *Store) Update(_ context.Context, eventID, subID string,
 		return false, err
 	}
 	s.seen[eventID] = true
+	for _, r := range next.Refs {
+		s.addRef(r, billing.Owner{Type: billing.OwnerSubscription, ID: subID})
+	}
+	if next.PayerOrgID != "" {
+		s.custs[next.PayerOrgID] = true
+		for _, r := range next.CustomerRefs {
+			s.addRef(r, billing.Owner{Type: billing.OwnerCustomer, ID: next.PayerOrgID})
+		}
+	}
+	next.Refs, next.CustomerRefs = nil, nil
 	s.subs[subID] = next
 	for _, op := range ops {
 		s.seq++
@@ -63,11 +76,56 @@ func (s *Store) Update(_ context.Context, eventID, subID string,
 	return false, nil
 }
 
+func (s *Store) addRef(r billing.ExternalRef, o billing.Owner) {
+	if _, taken := s.refs[r]; !taken {
+		s.refs[r] = o
+	}
+}
+
+func (s *Store) refsOf(o billing.Owner) []billing.ExternalRef {
+	var out []billing.ExternalRef
+	for r, owner := range s.refs {
+		if owner == o {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.System != b.System {
+			return a.System < b.System
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		return a.ID < b.ID
+	})
+	return out
+}
+
 func (s *Store) Subscription(_ context.Context, subID string) (billing.Subscription, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sub, ok := s.subs[subID]
+	if ok {
+		sub.Refs = s.refsOf(billing.Owner{Type: billing.OwnerSubscription, ID: subID})
+	}
 	return sub, ok, nil
+}
+
+func (s *Store) Customer(_ context.Context, orgID string) (billing.Customer, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.custs[orgID] {
+		return billing.Customer{}, false, nil
+	}
+	return billing.Customer{OrgID: orgID, Refs: s.refsOf(billing.Owner{Type: billing.OwnerCustomer, ID: orgID})}, true, nil
+}
+
+func (s *Store) FindRef(_ context.Context, ref billing.ExternalRef) (billing.Owner, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.refs[ref]
+	return o, ok, nil
 }
 
 func (s *Store) EndingBy(_ context.Context, t time.Time) ([]billing.Subscription, error) {
@@ -131,7 +189,7 @@ func (s *Store) Retry(_ context.Context, seq int64, cause string) error {
 		e := s.queue[i]
 		e.attempts++
 		e.cause = cause
-		e.next = s.now().Add(Backoff(e.attempts))
+		e.next = s.now().Add(billing.Backoff(e.attempts))
 	}
 	return nil
 }
@@ -157,13 +215,4 @@ func (s *Store) DeadOps() []billing.Op {
 		out[i] = e.op
 	}
 	return out
-}
-
-// Backoff は n 回目の失敗の後に待つ長さ。2 秒から倍々にし、10 分で止める。
-func Backoff(n int) time.Duration {
-	d := 2 * time.Second
-	for i := 1; i < n && d < 10*time.Minute; i++ {
-		d *= 2
-	}
-	return min(d, 10*time.Minute)
 }

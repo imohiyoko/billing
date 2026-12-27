@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -73,6 +75,7 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			if err != nil {
 				return sub, nil, err
 			}
+			next.Refs, next.CustomerRefs = refsFrom(snap)
 			for i := range ops {
 				ops[i].Key = fmt.Sprintf("%s:%s:%d", snap.Provider, snap.EventID, i)
 				ops[i].CreatedAt = now
@@ -80,6 +83,34 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			return next, ops, nil
 		})
 	return err
+}
+
+// refsFrom はスナップショットから外部の ID を読む。決済サービスの顧客 ID は顧客に付ける。
+func refsFrom(snap Snapshot) (sub, cust []ExternalRef) {
+	if snap.CustomerID != "" {
+		cust = append(cust, ExternalRef{System: snap.Provider, Kind: "customer", ID: snap.CustomerID})
+	}
+	keys := make([]string, 0, len(snap.Metadata))
+	for k := range snap.Metadata {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		v := snap.Metadata[k]
+		if v == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(k, MetaCustomerRef); ok {
+			if sys, kind, ok := strings.Cut(rest, "."); ok && sys != "" && kind != "" {
+				cust = append(cust, ExternalRef{System: sys, Kind: kind, ID: v})
+			}
+		} else if rest, ok := strings.CutPrefix(k, MetaSubscriptionRef); ok {
+			if sys, kind, ok := strings.Cut(rest, "."); ok && sys != "" && kind != "" {
+				sub = append(sub, ExternalRef{System: sys, Kind: kind, ID: v})
+			}
+		}
+	}
+	return sub, cust
 }
 
 // plan は今の記録 sub とスナップショットから、次の記録と送る操作を決める。
