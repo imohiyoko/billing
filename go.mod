@@ -3,7 +3,7 @@ module github.com/imohiyoko/billing
 go 1.27
 
 require (
-	github.com/imohiyoko/imohiyoko-go v0.0.0-20261227122358-2122b2076b77
+	github.com/imohiyoko/imohiyoko-go v0.0.0-20261227123706-69b49123c2e6
 	github.com/jackc/pgx/v5 v5.14.1
 )
 
