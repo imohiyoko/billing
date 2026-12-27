@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imohiyoko/billing"
 	"github.com/imohiyoko/billing/httpapi"
@@ -31,7 +32,8 @@ func TestUsageCountsCallers(t *testing.T) {
 	cat, _ := billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"pln_pro","plan":"pro"}]}`))
 	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: &rec{}}
 	sink := &rollups{}
-	c, err := usage.New(httpapi.UsageService, sink, usage.Options{})
+	now := time.Date(2026, 12, 27, 10, 30, 0, 0, time.UTC) // 呼び出しが時間の枠をまたがないように
+	c, err := usage.New(httpapi.UsageService, sink, usage.Options{Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/imohiyoko/imohiyoko-go/audit"
 	"github.com/imohiyoko/imohiyoko-go/usage"
+	"github.com/imohiyoko/imohiyoko-go/usage/baseline"
 )
 
 func TestLoadUsage(t *testing.T) {
@@ -57,9 +58,10 @@ func TestStartUsageWritesRollupsAndBaseline(t *testing.T) {
 	if !strings.Contains(string(b), "POST /v1/checkout") || !strings.Contains(string(b), "sa_crm") {
 		t.Fatalf("usage output: %s", b)
 	}
-	entries, err := os.ReadDir(cfg.detectorDir)
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("baseline dir: %v %v", entries, err)
+	// 呼び出し元のいつもの値が残っている（次の枠で比べる相手）
+	b, err = baseline.DirStore{Dir: cfg.detectorDir}.Load(context.Background(), "a:service_account:sa_crm")
+	if err != nil || len(b) == 0 {
+		t.Fatalf("baseline of sa_crm: %d bytes, %v", len(b), err)
 	}
 
 	var off *usageRun // 無効なら nil のまま呼べる

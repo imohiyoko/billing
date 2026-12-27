@@ -80,15 +80,20 @@ func run(logger *slog.Logger) error {
 	opts := httpapi.Options{APIKey: cfg.apiKey, Authenticators: cfg.auths, Logger: logger, Usage: u.Counter()}
 	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, opts),
 		ReadHeaderTimeout: 10 * time.Second}
+	shutdown := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shut)
+		shutdown <- srv.Shutdown(shut)
 	}()
 	logger.Info("billing: listening", "addr", cfg.addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// 処理中の呼び出しが終わるのを待ってから、最後のまとめを出す（defer u.stop）
+	if err := <-shutdown; err != nil {
+		logger.Warn("billing: some requests did not finish before shutdown", "err", err)
 	}
 	return nil
 }

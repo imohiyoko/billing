@@ -170,6 +170,7 @@ go run ./cmd/billing
 `BILLING_USAGE` を付けると、購入の入り口の API の呼び出しを、呼び出し元・操作・連携先・UA の種類・接続元の範囲ごとに
 1 時間ずつまとめて出す（imohiyoko-go の `usage`。`ocsf` なら OCSF の API Activity）。SIEM に入れて調べる。
 確かめられた呼び出し元だけを数える（トークンが通らない呼び出しは数えず、スコープが足りない呼び出しは失敗として数える）。
+5xx で終わった呼び出し（決済サービスの不調や、PAY.JP の checkout の `501` など）は billing の側の都合なので、成功にも失敗にも数えない。
 
 `BILLING_USAGE_DETECTOR_DIR` も付けると、まとめを呼び出し元ごとのいつもの値と比べ、いつもと違う使い方（初めての接続元、
 初めての操作、急な増加など）を見つけて、ログと、まとめと同じ出力（OCSF の Detection Finding）に出す（`usage/baseline`）。
