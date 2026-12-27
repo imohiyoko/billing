@@ -1,0 +1,216 @@
+package billing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// Catalog は決済サービスの価格をプランに変える。
+type Catalog interface {
+	// Plan は決済サービス provider の価格 priceID に対応するプランの ID を返す。
+	Plan(provider, priceID string) (string, bool)
+}
+
+// ErrUnknownPrice は Catalog に無い価格の契約を受け取った。設定を直してから決済サービスに再送させる。
+var ErrUnknownPrice = errors.New("billing: price is not in the catalog")
+
+// ErrNoOrg は利用権を付ける相手が契約のメタデータに無い。
+var ErrNoOrg = errors.New("billing: subscription has no org_id metadata")
+
+// Service は契約のスナップショットを操作に変え、反映先に送る。
+type Service struct {
+	Store   Store
+	Catalog Catalog
+	Sink    Sink
+	Logger  *slog.Logger
+	Now     func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
+// Apply はスナップショットを契約に反映し、反映先に送る操作を積む。送るのは Dispatch。
+func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
+	planID, ok := s.Catalog.Plan(snap.Provider, snap.PriceID)
+	// 始まっていない契約と終わった契約は、価格が設定から消えていても処理できる（終えるのは記録のプランで行う）
+	if !ok && snap.State != SubPending && snap.State != SubEnded {
+		return fmt.Errorf("%w: %s %s", ErrUnknownPrice, snap.Provider, snap.PriceID)
+	}
+	subID := SubscriptionID(snap.Provider, snap.SubscriptionID)
+	now := s.now()
+	_, err := s.Store.Update(ctx, snap.Provider+":"+snap.EventID, subID,
+		func(sub Subscription, found bool) (Subscription, []Op, error) {
+			if found && snap.OccurredAt.Before(sub.LastEventAt) {
+				return sub, nil, nil // 古いスナップショット
+			}
+			if !found {
+				sub = Subscription{ID: subID, Provider: snap.Provider, ProviderID: snap.SubscriptionID}
+			}
+			sub.CustomerID = snap.CustomerID
+			sub.LastEventAt = snap.OccurredAt
+			if sub.OrgID == "" {
+				sub.OrgID = snap.Metadata[MetaOrgID]
+				sub.PayerOrgID = snap.Metadata[MetaPayerOrgID]
+				if sub.PayerOrgID == "" {
+					sub.PayerOrgID = sub.OrgID
+				}
+			}
+			next, ops, err := plan(sub, snap, planID)
+			if err != nil {
+				return sub, nil, err
+			}
+			for i := range ops {
+				ops[i].Key = fmt.Sprintf("%s:%s:%d", snap.Provider, snap.EventID, i)
+				ops[i].CreatedAt = now
+			}
+			return next, ops, nil
+		})
+	return err
+}
+
+// plan は今の記録 sub とスナップショットから、次の記録と送る操作を決める。
+func plan(sub Subscription, snap Snapshot, planID string) (Subscription, []Op, error) {
+	var ops []Op
+	op := func(kind OpKind, planID string) Op {
+		return Op{SourceRef: sub.ID, Kind: kind, OrgID: sub.OrgID, PayerOrgID: sub.PayerOrgID,
+			PlanID: planID, Seats: snap.Quantity}
+	}
+	want := StatusNone
+	switch snap.State {
+	case SubActive, SubCanceling:
+		want = StatusActive
+	case SubUnpaid:
+		want = StatusSuspended
+	case SubEnded:
+		want = StatusEnded
+	case SubPending:
+		return sub, nil, nil
+	}
+
+	sub.EndsAt = nil
+	if snap.State == SubCanceling && !snap.PeriodEnd.IsZero() {
+		t := snap.PeriodEnd
+		sub.EndsAt = &t
+	}
+
+	live := sub.Status == StatusActive || sub.Status == StatusSuspended
+	switch {
+	case want == StatusEnded:
+		if live {
+			ops = append(ops, op(OpEnd, sub.PlanID))
+		}
+		sub.Status = StatusEnded
+		return sub, ops, nil
+
+	case !live:
+		if sub.Status == StatusEnded {
+			return sub, nil, nil // 終えた契約は戻さない（決済サービスは新しい契約を作る）
+		}
+		if sub.OrgID == "" {
+			return sub, nil, ErrNoOrg
+		}
+		ops = append(ops, op(OpGrant, planID))
+		if want == StatusSuspended {
+			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+		}
+
+	case planID != sub.PlanID:
+		// プランを替えるときは、新しい利用権を付けてから古い方を終える（使えない時間を作らない）
+		ops = append(ops, op(OpGrant, planID), op(OpEnd, sub.PlanID))
+		if want == StatusSuspended {
+			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+		}
+
+	default:
+		if snap.Quantity != sub.Seats && snap.Quantity > 0 {
+			ops = append(ops, op(OpSetSeats, planID))
+		}
+		switch {
+		case want == StatusSuspended && sub.Status == StatusActive:
+			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+		case want == StatusActive && sub.Status == StatusSuspended:
+			ops = append(ops, op(OpResume, planID))
+		}
+	}
+	sub.PlanID = planID
+	sub.Seats = snap.Quantity
+	sub.Status = want
+	return sub, ops, nil
+}
+
+// Tick は解約済みで期間の終わりを過ぎた契約の利用権を終える。
+// 期間の終わりにイベントを送らない決済サービスのため。
+func (s *Service) Tick(ctx context.Context) error {
+	now := s.now()
+	subs, err := s.Store.EndingBy(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		eventID := fmt.Sprintf("tick:%s:%d", sub.ID, sub.EndsAt.Unix())
+		_, err := s.Store.Update(ctx, eventID, sub.ID, func(cur Subscription, found bool) (Subscription, []Op, error) {
+			if !found || cur.EndsAt == nil || cur.EndsAt.After(now) || cur.Status == StatusEnded {
+				return cur, nil, nil
+			}
+			ops := []Op{{Key: eventID, SourceRef: cur.ID, Kind: OpEnd, OrgID: cur.OrgID, PayerOrgID: cur.PayerOrgID,
+				PlanID: cur.PlanID, CreatedAt: now}}
+			cur.Status = StatusEnded
+			return cur, ops, nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Dispatch は積んである操作を反映先に送る。同じ契約の操作は順番に送り、失敗したらその契約の残りは次回に回す。
+// 送り終えた数を返す。
+func (s *Service) Dispatch(ctx context.Context) (int, error) {
+	ops, err := s.Store.Pending(ctx, 100)
+	if err != nil {
+		return 0, err
+	}
+	blocked := map[string]bool{}
+	sent := 0
+	for _, op := range ops {
+		if blocked[op.SourceRef] {
+			continue
+		}
+		err := s.Sink.Apply(ctx, op)
+		var perm *PermanentError
+		switch {
+		case err == nil:
+			if err := s.Store.Done(ctx, op.Seq); err != nil {
+				return sent, err
+			}
+			sent++
+		case errors.As(err, &perm):
+			s.log().Error("billing: operation dropped", "key", op.Key, "kind", op.Kind, "subscription", op.SourceRef, "err", err)
+			if err := s.Store.Dead(ctx, op.Seq, err.Error()); err != nil {
+				return sent, err
+			}
+		default:
+			s.log().Warn("billing: operation will be retried", "key", op.Key, "kind", op.Kind, "subscription", op.SourceRef, "err", err)
+			blocked[op.SourceRef] = true
+			if err := s.Store.Retry(ctx, op.Seq, err.Error()); err != nil {
+				return sent, err
+			}
+		}
+	}
+	return sent, nil
+}

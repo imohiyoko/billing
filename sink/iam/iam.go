@@ -1,0 +1,190 @@
+// Package iam は iam（github.com/imohiyoko/iam）の利用権の管理 API に反映するシンク。
+//
+// 使う API は /v1/admin/entitlements の下だけで、iam の内部には依存しない。資格情報は、権限
+// entitlements:manage だけを持つサービスアカウントの API キーにする。
+//
+// 利用権は source = subscription、source_ref = billing の契約 ID で付け、(source_ref, plan_id) で探す。
+// iam の付ける操作は冪等ではないので、付ける前に Org の利用権を一覧して、同じものがあれば付けない。
+package iam
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/imohiyoko/billing"
+)
+
+// Sink は billing.Sink を満たす。
+type Sink struct {
+	BaseURL string // 例: https://iam.example.com
+	APIKey  string
+	Client  *http.Client
+}
+
+type entitlement struct {
+	ID         string `json:"id"`
+	OrgID      string `json:"org_id"`
+	PlanID     string `json:"plan_id"`
+	Seats      int    `json:"seats"`
+	Source     string `json:"source"`
+	SourceRef  string `json:"source_ref"`
+	PayerOrgID string `json:"payer_org_id"`
+	Status     string `json:"status"`
+}
+
+type apiError struct {
+	Status int
+	Code   string
+	Body   string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("iam: HTTP %d %s", e.Status, strings.TrimSpace(e.Body))
+}
+
+func (s *Sink) client() *http.Client {
+	if s.Client != nil {
+		return s.Client
+	}
+	return http.DefaultClient
+}
+
+func (s *Sink) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.BaseURL, "/")+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.APIKey)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.client().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		e := &apiError{Status: resp.StatusCode, Body: string(b)}
+		var parsed struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(b, &parsed) == nil {
+			e.Code = parsed.Code
+			if e.Code == "" {
+				e.Code = parsed.Error
+			}
+		}
+		return e
+	}
+	if out != nil {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+
+// find は (source_ref, plan_id) の終えていない利用権を探す。
+func (s *Sink) find(ctx context.Context, op billing.Op) (*entitlement, error) {
+	var list struct {
+		Entitlements []entitlement `json:"entitlements"`
+	}
+	if err := s.do(ctx, http.MethodGet, "/v1/admin/orgs/"+url.PathEscape(op.OrgID)+"/entitlements", nil, &list); err != nil {
+		return nil, err
+	}
+	for i, e := range list.Entitlements {
+		if e.Source == "subscription" && e.SourceRef == op.SourceRef && e.PlanID == op.PlanID && e.Status != "ended" {
+			return &list.Entitlements[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Sink) action(ctx context.Context, id, verb string, in any) error {
+	return s.do(ctx, http.MethodPost, "/v1/admin/entitlements/"+url.PathEscape(id)+":"+verb, in, nil)
+}
+
+// errNotYet は操作の相手の利用権がまだ無い（付ける操作が届いていない）。やり直せば直る。
+var errNotYet = errors.New("iam: entitlement not found yet")
+
+// Apply は billing.Sink を満たす。
+func (s *Sink) Apply(ctx context.Context, op billing.Op) error {
+	err := s.apply(ctx, op)
+	var ae *apiError
+	if errors.As(err, &ae) {
+		switch {
+		case ae.Status == http.StatusConflict && ae.Code == "entitlement_ended" && op.Kind != billing.OpGrant:
+			return nil // すでに終えてある
+		case ae.Status == http.StatusTooManyRequests || ae.Status >= 500 || ae.Status == http.StatusUnauthorized:
+			return err // 一時的なもの（API キーの入れ替え中も含む）
+		default:
+			// 400・403・404・409 はやり直しても直らない（設定の誤り、シートが足りないなど）
+			return billing.Permanent(err)
+		}
+	}
+	return err
+}
+
+func (s *Sink) apply(ctx context.Context, op billing.Op) error {
+	cur, err := s.find(ctx, op)
+	if err != nil {
+		return err
+	}
+	switch op.Kind {
+	case billing.OpGrant:
+		if cur != nil {
+			return nil
+		}
+		in := map[string]any{
+			"org_id": op.OrgID, "plan_id": op.PlanID, "source": "subscription", "source_ref": op.SourceRef,
+		}
+		if op.PayerOrgID != "" {
+			in["payer_org_id"] = op.PayerOrgID
+		}
+		if op.Seats > 0 {
+			in["seats"] = op.Seats
+		}
+		return s.do(ctx, http.MethodPost, "/v1/admin/entitlements", in, nil)
+	case billing.OpEnd:
+		if cur == nil {
+			return nil
+		}
+		return s.action(ctx, cur.ID, "end", nil)
+	}
+	if cur == nil {
+		return errNotYet
+	}
+	switch op.Kind {
+	case billing.OpSuspend:
+		if cur.Status == "suspended" {
+			return nil
+		}
+		return s.action(ctx, cur.ID, "suspend", map[string]string{"reason": op.Reason})
+	case billing.OpResume:
+		if cur.Status == "active" {
+			return nil
+		}
+		return s.action(ctx, cur.ID, "resume", nil)
+	case billing.OpSetSeats:
+		if cur.Seats == op.Seats {
+			return nil
+		}
+		return s.action(ctx, cur.ID, "set-seats", map[string]int{"seats": op.Seats})
+	}
+	return billing.Permanent(fmt.Errorf("iam: unknown operation %q", op.Kind))
+}
