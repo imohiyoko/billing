@@ -64,7 +64,10 @@ func run(logger *slog.Logger) error {
 	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, Logger: logger}
 	go loop(ctx, svc, logger)
 
-	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, logger),
+	if cfg.apiKey == "" {
+		logger.Warn("billing: BILLING_API_KEY is not set; the checkout API is disabled")
+	}
+	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, httpapi.Options{APIKey: cfg.apiKey, Logger: logger}),
 		ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -101,21 +104,24 @@ func loop(ctx context.Context, svc *billing.Service, logger *slog.Logger) {
 type config struct {
 	addr        string
 	databaseURL string
+	apiKey      string
 	catalog     string
 	providers   []billing.Provider
 	sink        billing.Sink
 }
 
 func load(env func(string) string) (config, error) {
-	c := config{addr: env("BILLING_ADDR"), catalog: env("BILLING_CATALOG"), databaseURL: env("BILLING_DATABASE_URL")}
+	c := config{addr: env("BILLING_ADDR"), catalog: env("BILLING_CATALOG"), databaseURL: env("BILLING_DATABASE_URL"),
+		apiKey: env("BILLING_API_KEY")}
 	if c.addr == "" {
 		c.addr = ":8080"
 	}
 	if c.catalog == "" {
 		return c, errors.New("BILLING_CATALOG is required")
 	}
+	client := &http.Client{Timeout: 15 * time.Second}
 	if s := env("STRIPE_WEBHOOK_SECRET"); s != "" {
-		c.providers = append(c.providers, &stripe.Provider{WebhookSecret: s})
+		c.providers = append(c.providers, &stripe.Provider{WebhookSecret: s, SecretKey: env("STRIPE_SECRET_KEY"), Client: client})
 	}
 	if s := env("PAYJP_WEBHOOK_TOKEN"); s != "" {
 		c.providers = append(c.providers, &payjp.Provider{WebhookToken: s})
@@ -123,7 +129,6 @@ func load(env func(string) string) (config, error) {
 	if len(c.providers) == 0 {
 		return c, errors.New("no payment provider: set STRIPE_WEBHOOK_SECRET or PAYJP_WEBHOOK_TOKEN")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
 	switch kind := env("BILLING_SINK"); kind {
 	case "iam":
 		base, key := env("IAM_BASE_URL"), env("IAM_API_KEY")
