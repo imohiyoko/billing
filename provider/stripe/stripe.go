@@ -135,8 +135,22 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	if err := json.Unmarshal(ev.Data.Object, &sub); err != nil {
 		return nil, fmt.Errorf("stripe: subscription: %w", err)
 	}
+	snap, err := sub.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	if ev.Type == "customer.subscription.deleted" {
+		snap.State = billing.SubEnded
+	}
+	snap.EventID = ev.ID
+	snap.OccurredAt = time.Unix(ev.Created, 0).UTC()
+	return []billing.Snapshot{snap}, nil
+}
+
+// snapshot は契約のオブジェクトをスナップショットに変える。EventID と OccurredAt は埋めない。
+func (sub subscription) snapshot() (billing.Snapshot, error) {
 	if len(sub.Items.Data) != 1 {
-		return nil, fmt.Errorf("stripe: subscription %s has %d items; exactly one is supported", sub.ID, len(sub.Items.Data))
+		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s has %d items; exactly one is supported", sub.ID, len(sub.Items.Data))
 	}
 	item := sub.Items.Data[0]
 	end := item.CurrentPeriodEnd
@@ -145,15 +159,10 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	}
 	state, err := mapState(sub.Status)
 	if err != nil {
-		return nil, err
-	}
-	if ev.Type == "customer.subscription.deleted" {
-		state = billing.SubEnded
+		return billing.Snapshot{}, err
 	}
 	snap := billing.Snapshot{
 		Provider:       Name,
-		EventID:        ev.ID,
-		OccurredAt:     time.Unix(ev.Created, 0).UTC(),
 		SubscriptionID: sub.ID,
 		CustomerID:     sub.Customer,
 		PriceID:        item.Price.ID,
@@ -164,7 +173,7 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	if end > 0 {
 		snap.PeriodEnd = time.Unix(end, 0).UTC()
 	}
-	return []billing.Snapshot{snap}, nil
+	return snap, nil
 }
 
 var errUnknownStatus = errors.New("stripe: unknown subscription status")

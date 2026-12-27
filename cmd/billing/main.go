@@ -64,6 +64,9 @@ func run(logger *slog.Logger) error {
 	}
 	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, CRM: cfg.crm, Logger: logger}
 	go loop(ctx, svc, logger)
+	if cfg.reconcileEvery > 0 {
+		go reconcileLoop(ctx, svc, cfg, logger)
+	}
 
 	if cfg.apiKey == "" {
 		logger.Warn("billing: BILLING_API_KEY is not set; the checkout API is disabled")
@@ -102,6 +105,45 @@ func loop(ctx context.Context, svc *billing.Service, logger *slog.Logger) {
 	}
 }
 
+// reconcileLoop は決済サービスと反映先との突き合わせを定期的に流す。
+func reconcileLoop(ctx context.Context, svc *billing.Service, cfg config, logger *slog.Logger) {
+	reader, _ := cfg.sink.(billing.SinkReader)
+	if len(cfg.listers) == 0 && reader == nil {
+		logger.Info("billing: nothing to reconcile (no provider secret key, and the sink cannot be read)")
+		return
+	}
+	t := time.NewTicker(cfg.reconcileEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, l := range cfg.listers {
+			rep, err := svc.ReconcileProvider(ctx, l)
+			logReport(logger, "provider:"+l.Name(), rep, err)
+		}
+		if reader != nil {
+			rep, err := svc.ReconcileSink(ctx, reader)
+			logReport(logger, "sink", rep, err)
+		}
+	}
+}
+
+func logReport(logger *slog.Logger, target string, rep billing.ReconcileReport, err error) {
+	if err != nil {
+		logger.Error("billing: reconcile failed", "target", target, "err", err)
+		return
+	}
+	level := slog.LevelInfo
+	if len(rep.Missing) > 0 || len(rep.Errors) > 0 {
+		level = slog.LevelWarn
+	}
+	logger.Log(context.Background(), level, "billing: reconciled", "target", target, "checked", rep.Checked,
+		"fixed", rep.Fixed, "missing", rep.Missing, "errors", rep.Errors)
+}
+
 type config struct {
 	addr        string
 	databaseURL string
@@ -110,6 +152,9 @@ type config struct {
 	providers   []billing.Provider
 	sink        billing.Sink
 	crm         billing.CRM
+
+	listers        []billing.SubscriptionLister
+	reconcileEvery time.Duration
 }
 
 func load(env func(string) string) (config, error) {
@@ -123,10 +168,26 @@ func load(env func(string) string) (config, error) {
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	if s := env("STRIPE_WEBHOOK_SECRET"); s != "" {
-		c.providers = append(c.providers, &stripe.Provider{WebhookSecret: s, SecretKey: env("STRIPE_SECRET_KEY"), Client: client})
+		p := &stripe.Provider{WebhookSecret: s, SecretKey: env("STRIPE_SECRET_KEY"), Client: client}
+		c.providers = append(c.providers, p)
+		if p.SecretKey != "" {
+			c.listers = append(c.listers, p)
+		}
 	}
 	if s := env("PAYJP_WEBHOOK_TOKEN"); s != "" {
-		c.providers = append(c.providers, &payjp.Provider{WebhookToken: s})
+		p := &payjp.Provider{WebhookToken: s, SecretKey: env("PAYJP_SECRET_KEY"), Client: client}
+		c.providers = append(c.providers, p)
+		if p.SecretKey != "" {
+			c.listers = append(c.listers, p)
+		}
+	}
+	c.reconcileEvery = time.Hour
+	if v := env("BILLING_RECONCILE_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return c, fmt.Errorf("BILLING_RECONCILE_INTERVAL must be a duration such as 1h, or 0 to turn it off (got %q)", v)
+		}
+		c.reconcileEvery = d
 	}
 	if len(c.providers) == 0 {
 		return c, errors.New("no payment provider: set STRIPE_WEBHOOK_SECRET or PAYJP_WEBHOOK_TOKEN")

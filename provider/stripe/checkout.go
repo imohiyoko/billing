@@ -18,6 +18,19 @@ import (
 const DefaultAPIBase = "https://api.stripe.com"
 
 func (p *Provider) post(ctx context.Context, path string, form url.Values) (map[string]any, error) {
+	b, err := p.call(ctx, http.MethodPost, path, form)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("stripe: response: %w", err)
+	}
+	return out, nil
+}
+
+// call は API を呼び、2xx の応答の本文を返す。GET では form をクエリにする。
+func (p *Provider) call(ctx context.Context, method, path string, form url.Values) ([]byte, error) {
 	if p.SecretKey == "" {
 		return nil, fmt.Errorf("%w: stripe secret key is not set", billing.ErrUnsupported)
 	}
@@ -25,12 +38,23 @@ func (p *Provider) post(ctx context.Context, path string, form url.Values) (map[
 	if base == "" {
 		base = DefaultAPIBase
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+path, strings.NewReader(form.Encode()))
+	u := strings.TrimRight(base, "/") + path
+	var body io.Reader
+	if method == http.MethodGet {
+		if len(form) > 0 {
+			u += "?" + form.Encode()
+		}
+	} else {
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.SecretKey)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 	c := p.Client
 	if c == nil {
 		c = http.DefaultClient
@@ -40,19 +64,23 @@ func (p *Provider) post(ctx context.Context, path string, form url.Values) (map[
 		return nil, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var out map[string]any
-	_ = json.Unmarshal(b, &out)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(b))
-		if e, ok := out["error"].(map[string]any); ok {
-			if m, ok := e["message"].(string); ok {
-				msg = m
-			}
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
+			msg = e.Error.Message
 		}
 		return nil, fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, msg)
 	}
-	return out, nil
+	return b, nil
 }
 
 func urlOf(out map[string]any) (string, error) {

@@ -188,3 +188,32 @@ func (s *Sink) apply(ctx context.Context, op billing.Op) error {
 	}
 	return billing.Permanent(fmt.Errorf("iam: unknown operation %q", op.Kind))
 }
+
+// Entitlements は billing.SinkReader を満たす。Org の利用権のうち、billing が付けたもの（source = subscription）を返す。
+func (s *Sink) Entitlements(ctx context.Context, orgID string) ([]billing.SinkEntitlement, error) {
+	var list struct {
+		Entitlements []entitlement `json:"entitlements"`
+	}
+	if err := s.do(ctx, http.MethodGet, "/v1/admin/orgs/"+url.PathEscape(orgID)+"/entitlements", nil, &list); err != nil {
+		return nil, err
+	}
+	var out []billing.SinkEntitlement
+	for _, e := range list.Entitlements {
+		if e.Source != "subscription" {
+			continue
+		}
+		var st billing.Status
+		switch e.Status {
+		case "active":
+			st = billing.StatusActive
+		case "suspended":
+			st = billing.StatusSuspended
+		case "ended":
+			st = billing.StatusEnded
+		default:
+			return nil, fmt.Errorf("iam: entitlement %s has unknown status %q", e.ID, e.Status)
+		}
+		out = append(out, billing.SinkEntitlement{SourceRef: e.SourceRef, PlanID: e.PlanID, Seats: e.Seats, Status: st})
+	}
+	return out, nil
+}

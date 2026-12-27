@@ -23,6 +23,11 @@ type Store interface {
 	// FindRef は外部の ID の持ち主を返す。
 	FindRef(ctx context.Context, ref ExternalRef) (Owner, bool, error)
 
+	// Subscriptions は ID が after より後の契約を、ID の順に limit 件まで返す（Refs は持たない）。突き合わせに使う。
+	Subscriptions(ctx context.Context, after string, limit int) ([]Subscription, error)
+	// HasPending は契約 subID の送り先 dest（空は利用権の反映先）への操作で、送り終えていないものがあるかを返す。
+	HasPending(ctx context.Context, subID, dest string) (bool, error)
+
 	// EndingBy は EndsAt が t 以前で、まだ終えていない契約を返す。
 	EndingBy(ctx context.Context, t time.Time) ([]Subscription, error)
 
