@@ -36,7 +36,7 @@ type entitlement struct {
 	OrgID  string `json:"org_id"`
 	PlanID string `json:"plan_id"`
 	Seats  int    `json:"seats"`
-	// MachineSeats は買い足したサービスアカウントの枠の数（iam の ADR 0147）。古い iam は返さないので 0 になる
+	// MachineSeats は買い足したサービスアカウントの枠の数（iam の ADR 0148）。古い iam は返さないので 0 になる
 	MachineSeats int    `json:"machine_seats"`
 	Source       string `json:"source"`
 	SourceRef    string `json:"source_ref"`

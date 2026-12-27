@@ -11,7 +11,7 @@ import (
 	"github.com/imohiyoko/billing/store/memory"
 )
 
-// 追加のサービスアカウントの枠（iam の ADR 0147）。
+// 追加のサービスアカウントの枠（iam の ADR 0148）。
 
 const machineCatalog = `{"prices":[
 	{"provider":"stripe","price":"price_pro","plan":"pro"},

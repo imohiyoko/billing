@@ -224,7 +224,7 @@ func TestRespectsManualChanges(t *testing.T) {
 	}
 }
 
-// サービスアカウントの枠（iam の ADR 0147）：付けるときに machine_seats を送り、set-seats では変わった数だけを送る。
+// サービスアカウントの枠（iam の ADR 0148）：付けるときに machine_seats を送り、set-seats では変わった数だけを送る。
 func TestMachineSeats(t *testing.T) {
 	f, s := setup(t)
 	ctx := context.Background()
