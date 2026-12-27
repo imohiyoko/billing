@@ -31,7 +31,7 @@
 | 決済サービスの状態 | 反映先への操作 |
 | --- | --- |
 | 始まった | 付ける（`grant`） |
-| シート数が変わった | シート数を変える（`set_seats`） |
+| シート数・追加のサービスアカウントの数が変わった | 数を変える（`set_seats`。追加のサービスアカウントは 0 にもできる） |
 | 再試行も尽きて未払い | 一時停止（`suspend`、理由 `unpaid`） |
 | 支払いが入った | 戻す（`resume`） |
 | プランが変わった | 新しいプランで付けてから、古い方を終える |
@@ -39,11 +39,29 @@
 
 ### 決済サービスごとの注意
 
-- **Stripe**: 契約の品目は 1 つだけ。再試行が尽きたときの扱いは、Stripe の設定で「未払い（unpaid）にする」を選ぶ
+- **Stripe**: 契約の品目は、プランの品目と、追加のサービスアカウントの枠の品目の 2 つまで（下の「サービスアカウントの枠」）。
+  再試行が尽きたときの扱いは、Stripe の設定で「未払い（unpaid）にする」を選ぶ
   （「解約する」だと一時停止を飛ばしてすぐ終わる）。購入の入り口で、契約のメタデータに `org_id`（と必要なら
   `payer_org_id`）を書く。
-- **PAY.JP**: 定期課金（API v1）に数量が無いので、シート数は契約のメタデータ `seats` から読む。
+- **PAY.JP**: 定期課金（API v1）に数量が無いので、シート数は契約のメタデータ `seats`、追加のサービスアカウントの数は
+  `machine_seats` から読む（枠の料金はプランの金額に含める）。
   Webhook には署名が無く、アカウントごとのトークン（`X-Payjp-Webhook-Token`）で確かめる。
+
+### サービスアカウントの枠
+
+iam はサービスアカウントを人のシートと別の枠で数える（iam の ADR 0148）。無料枠は iam のプランと設定が持ち、billing は
+買い足した分（iam の `machine_seats`）だけを売る。価格とプランの対応に、プランに足す枠の価格を `role: machine_seats` で
+書く。
+
+```json
+{"prices": [
+  {"provider": "stripe", "price": "price_pro", "plan": "pln_pro"},
+  {"provider": "stripe", "price": "price_pro_sa", "plan": "pln_pro", "role": "machine_seats"}
+]}
+```
+
+契約の品目のうち、プランの価格がちょうど 1 つ、そのプランの枠の価格が多くて 1 つであること（違えば反映しない）。
+減らすのを次の更新日にするには、Stripe の設定で日割りせず期間の終わりに変える（人のシートと同じ）。
 
 ### 顧客と外部の ID
 
@@ -122,7 +140,7 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
 ```http
 POST /v1/checkout
-{"provider": "stripe", "plan_id": "pln_pro", "quantity": 5, "org_id": "org_1",
+{"provider": "stripe", "plan_id": "pln_pro", "quantity": 5, "machine_seats": 2, "org_id": "org_1",
  "success_url": "https://app.example/done", "cancel_url": "https://app.example/cancel",
  "customer_refs": [{"system": "salesforce", "kind": "account", "id": "001..."}],
  "subscription_refs": [{"system": "salesforce", "kind": "opportunity", "id": "006..."}]}
@@ -134,6 +152,7 @@ POST /v1/portal
 ```
 
 `plan_id` は設定の価格とプランの対応から価格に引き直す（同じプランに価格が 2 つ以上あると使えない）。
+`machine_seats`（省けば 0）が 1 以上なら、プランの枠の価格を 2 つ目の品目にする。
 `org_id` と外部の ID は契約のメタデータに書かれ、Webhook で戻ってきたときに顧客と契約に付く。
 PAY.JP は API v1 にこの形の決済画面が無いので、`501 unsupported` を返す。
 

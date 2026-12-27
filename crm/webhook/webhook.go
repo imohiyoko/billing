@@ -48,6 +48,7 @@ type Payload struct {
 	PayerOrgID       string    `json:"payer_org_id,omitempty"`
 	PlanID           string    `json:"plan_id"`
 	Seats            int       `json:"seats,omitempty"`
+	MachineSeats     int       `json:"machine_seats"` // 買い足したサービスアカウントの枠の数（0 も送る）
 	CustomerRefs     []Ref     `json:"customer_refs"`
 	SubscriptionRefs []Ref     `json:"subscription_refs"`
 }
@@ -64,7 +65,7 @@ func refs(in []billing.ExternalRef) []Ref {
 func (c *CRM) Notify(ctx context.Context, ev billing.CRMEvent) error {
 	body, err := json.Marshal(Payload{
 		ID: ev.ID, Type: string(ev.Type), OccurredAt: ev.OccurredAt.UTC(), Subscription: ev.Subscription,
-		OrgID: ev.OrgID, PayerOrgID: ev.PayerOrgID, PlanID: ev.PlanID, Seats: ev.Seats,
+		OrgID: ev.OrgID, PayerOrgID: ev.PayerOrgID, PlanID: ev.PlanID, Seats: ev.Seats, MachineSeats: ev.MachineSeats,
 		CustomerRefs: refs(ev.CustomerRefs), SubscriptionRefs: refs(ev.SubscriptionRefs),
 	})
 	if err != nil {

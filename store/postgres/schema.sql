@@ -26,6 +26,8 @@ create table if not exists billing_subscriptions (
     ends_at       timestamptz,
     last_event_at timestamptz not null
 );
+-- 買い足したサービスアカウントの枠の数（後から足した列）
+alter table billing_subscriptions add column if not exists machine_seats integer not null default 0;
 create index if not exists billing_subscriptions_ends_at on billing_subscriptions (ends_at) where ends_at is not null;
 
 -- 外部のシステムの ID（決済サービスの顧客、営業側の取引先・商談など）。1 つの ID の持ち主は 1 つだけ

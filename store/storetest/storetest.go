@@ -111,7 +111,7 @@ func testUpdate(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	s := newStore(t, &Clock{T: t0})
 	end := t0.Add(time.Hour)
 	sub := billing.Subscription{ID: "stripe:sub_1", Provider: "stripe", ProviderID: "sub_1", CustomerID: "cus_1",
-		OrgID: "org_1", PayerOrgID: "org_pay", PlanID: "pro", Seats: 3, Status: billing.StatusActive,
+		OrgID: "org_1", PayerOrgID: "org_pay", PlanID: "pro", Seats: 3, MachineSeats: 2, Status: billing.StatusActive,
 		EndsAt: &end, LastEventAt: t0}
 
 	var sawFound bool
@@ -127,7 +127,7 @@ func testUpdate(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 		t.Fatalf("read: %v %v", ok, err)
 	}
 	if got.ID != sub.ID || got.Provider != "stripe" || got.ProviderID != "sub_1" || got.CustomerID != "cus_1" ||
-		got.OrgID != "org_1" || got.PayerOrgID != "org_pay" || got.PlanID != "pro" || got.Seats != 3 ||
+		got.OrgID != "org_1" || got.PayerOrgID != "org_pay" || got.PlanID != "pro" || got.Seats != 3 || got.MachineSeats != 2 ||
 		got.Status != billing.StatusActive || got.EndsAt == nil || !got.EndsAt.Equal(end) || !got.LastEventAt.Equal(t0) {
 		t.Fatalf("read = %+v", got)
 	}
@@ -225,7 +225,7 @@ func testOutbox(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	s := newStore(t, clock)
 	op := func(key, ref string, kind billing.OpKind) billing.Op {
 		return billing.Op{Key: key, SourceRef: ref, Kind: kind, OrgID: "org_1", PayerOrgID: "org_p", PlanID: "pro",
-			Seats: 2, Reason: "r", CreatedAt: t0}
+			Seats: 2, MachineSeats: 1, Reason: "r", CreatedAt: t0}
 	}
 	a := billing.Subscription{ID: "a", LastEventAt: t0}
 	b := billing.Subscription{ID: "b", LastEventAt: t0}
@@ -255,7 +255,7 @@ func testOutbox(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	want := op("a1", "a", billing.OpGrant)
 	want.Seq = ops[0].Seq
 	if got := ops[0]; got.Key != want.Key || got.Kind != want.Kind || got.OrgID != want.OrgID || got.PayerOrgID != want.PayerOrgID ||
-		got.PlanID != want.PlanID || got.Seats != want.Seats || got.Reason != want.Reason || !got.CreatedAt.Equal(t0) {
+		got.PlanID != want.PlanID || got.Seats != want.Seats || got.MachineSeats != want.MachineSeats || got.Reason != want.Reason || !got.CreatedAt.Equal(t0) {
 		t.Fatalf("op = %+v", got)
 	}
 	if ops, _ := s.Pending(ctx, 1); len(ops) != 1 {

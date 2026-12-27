@@ -26,6 +26,7 @@ type CRMEvent struct {
 	PayerOrgID       string
 	PlanID           string
 	Seats            int
+	MachineSeats     int           // 買い足したサービスアカウントの枠の数
 	CustomerRefs     []ExternalRef // 送るときの顧客の外部の ID
 	SubscriptionRefs []ExternalRef // 送るときの契約の外部の ID
 }
@@ -74,7 +75,8 @@ func crmOps(ops []Op) []Op {
 // notifyCRM は営業側への操作 op を、送るときの外部の ID を添えて送る。
 func (s *Service) notifyCRM(ctx context.Context, op Op) error {
 	ev := CRMEvent{ID: op.Key, Type: CRMEventType(op.Kind), OccurredAt: op.CreatedAt, Subscription: op.SourceRef,
-		OrgID: op.OrgID, PayerOrgID: op.PayerOrgID, PlanID: op.PlanID, Seats: op.Seats}
+		OrgID: op.OrgID, PayerOrgID: op.PayerOrgID, PlanID: op.PlanID, Seats: op.Seats,
+		MachineSeats: op.MachineSeats}
 	if sub, ok, err := s.Store.Subscription(ctx, op.SourceRef); err != nil {
 		return err
 	} else if ok {

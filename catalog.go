@@ -6,21 +6,36 @@ import (
 	"io"
 )
 
+// 価格の役割。
+const (
+	// RoleBase はプランそのものの価格（既定）。数量はシート数。
+	RoleBase = "base"
+	// RoleMachineSeats はプランに足すサービスアカウントの枠の価格。数量は買い足した枠の数（iam の machine_seats）。
+	// 無料枠は iam のプランが持つので、ここでは買い足した分だけを売る。
+	RoleMachineSeats = "machine_seats"
+)
+
 // StaticCatalog は設定ファイルから読む価格とプランの対応。
 //
-//	{"prices": [{"provider": "stripe", "price": "price_123", "plan": "pln_docs_pro"}]}
+//	{"prices": [
+//	  {"provider": "stripe", "price": "price_123", "plan": "pln_docs_pro"},
+//	  {"provider": "stripe", "price": "price_456", "plan": "pln_docs_pro", "role": "machine_seats"}
+//	]}
 //
-// plan は反映先のプランの ID で、billing はただの文字列として扱う。
+// plan は反映先のプランの ID で、billing はただの文字列として扱う。role を省いた価格はプランそのもの（base）。
 type StaticCatalog struct {
-	m   map[[2]string]string
-	rev map[[2]string]string // (provider, plan) -> price。同じプランに価格が 2 つ以上あれば空（決められない）
+	m   map[[2]string]catalogEntry
+	rev map[[3]string]string // (provider, role, plan) -> price。同じ役割で同じプランに価格が 2 つ以上あれば空（決められない）
 }
+
+type catalogEntry struct{ plan, role string }
 
 type catalogFile struct {
 	Prices []struct {
 		Provider string `json:"provider"`
 		Price    string `json:"price"`
 		Plan     string `json:"plan"`
+		Role     string `json:"role"`
 	} `json:"prices"`
 }
 
@@ -32,17 +47,24 @@ func LoadCatalog(r io.Reader) (*StaticCatalog, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("billing: catalog: %w", err)
 	}
-	c := &StaticCatalog{m: map[[2]string]string{}, rev: map[[2]string]string{}}
+	c := &StaticCatalog{m: map[[2]string]catalogEntry{}, rev: map[[3]string]string{}}
 	for i, p := range f.Prices {
 		if p.Provider == "" || p.Price == "" || p.Plan == "" {
 			return nil, fmt.Errorf("billing: catalog: prices[%d]: provider, price and plan are required", i)
+		}
+		role := p.Role
+		if role == "" {
+			role = RoleBase
+		}
+		if role != RoleBase && role != RoleMachineSeats {
+			return nil, fmt.Errorf("billing: catalog: prices[%d]: unknown role %q", i, p.Role)
 		}
 		k := [2]string{p.Provider, p.Price}
 		if _, dup := c.m[k]; dup {
 			return nil, fmt.Errorf("billing: catalog: prices[%d]: duplicate %s %s", i, p.Provider, p.Price)
 		}
-		c.m[k] = p.Plan
-		r := [2]string{p.Provider, p.Plan}
+		c.m[k] = catalogEntry{plan: p.Plan, role: role}
+		r := [3]string{p.Provider, role, p.Plan}
 		if _, seen := c.rev[r]; seen {
 			c.rev[r] = ""
 		} else {
@@ -52,14 +74,26 @@ func LoadCatalog(r io.Reader) (*StaticCatalog, error) {
 	return c, nil
 }
 
-// Plan は Catalog を満たす。
+// Plan は Catalog を満たす。プランそのものの価格（base）だけを引く。
 func (c *StaticCatalog) Plan(provider, priceID string) (string, bool) {
-	p, ok := c.m[[2]string{provider, priceID}]
-	return p, ok
+	e, ok := c.m[[2]string{provider, priceID}]
+	return e.plan, ok && e.role == RoleBase
+}
+
+// MachinePlan は MachineCatalog を満たす。サービスアカウントの枠の価格（machine_seats）だけを引く。
+func (c *StaticCatalog) MachinePlan(provider, priceID string) (string, bool) {
+	e, ok := c.m[[2]string{provider, priceID}]
+	return e.plan, ok && e.role == RoleMachineSeats
 }
 
 // Price は PriceCatalog を満たす。同じプランに価格が 2 つ以上あるときは false を返す。
 func (c *StaticCatalog) Price(provider, planID string) (string, bool) {
-	p := c.rev[[2]string{provider, planID}]
+	p := c.rev[[3]string{provider, RoleBase, planID}]
+	return p, p != ""
+}
+
+// MachinePrice は MachinePriceCatalog を満たす。プランのサービスアカウントの枠の価格を返す（無いか 2 つ以上あれば false）。
+func (c *StaticCatalog) MachinePrice(provider, planID string) (string, bool) {
+	p := c.rev[[3]string{provider, RoleMachineSeats, planID}]
 	return p, p != ""
 }

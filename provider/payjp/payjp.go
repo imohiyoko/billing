@@ -24,6 +24,10 @@ const Name = "payjp"
 // MetaSeats はシート数を書く契約のメタデータのキー。
 const MetaSeats = "seats"
 
+// MetaMachineSeats は追加のサービスアカウントの枠の数を書く契約のメタデータのキー。PAY.JP の定期課金は品目を 1 つしか
+// 持てないので、枠の料金はプランの金額に含め、数はここに書く。
+const MetaMachineSeats = "machine_seats"
+
 // Provider は billing.Provider を満たす。
 type Provider struct {
 	// WebhookToken は管理画面に出る Webhook のトークン（whook_...）。PAY.JP は署名をしないので、このトークンを比べる。
@@ -101,13 +105,13 @@ func (sub subscription) snapshot(deleted bool) (billing.Snapshot, error) {
 	default:
 		return billing.Snapshot{}, fmt.Errorf("payjp: unknown subscription status %q", sub.Status)
 	}
-	seats := 0
-	if v, ok := sub.Metadata[MetaSeats]; ok {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			return billing.Snapshot{}, fmt.Errorf("payjp: subscription %s: metadata seats %q is not a non-negative integer", sub.ID, v)
-		}
-		seats = n
+	seats, err := metaCount(sub.ID, sub.Metadata, MetaSeats)
+	if err != nil {
+		return billing.Snapshot{}, err
+	}
+	machine, err := metaCount(sub.ID, sub.Metadata, MetaMachineSeats)
+	if err != nil {
+		return billing.Snapshot{}, err
 	}
 	snap := billing.Snapshot{
 		Provider:       Name,
@@ -115,6 +119,7 @@ func (sub subscription) snapshot(deleted bool) (billing.Snapshot, error) {
 		CustomerID:     sub.Customer,
 		PriceID:        sub.Plan.ID,
 		Quantity:       seats,
+		MachineSeats:   machine,
 		State:          state,
 		Metadata:       sub.Metadata,
 	}
@@ -122,4 +127,17 @@ func (sub subscription) snapshot(deleted bool) (billing.Snapshot, error) {
 		snap.PeriodEnd = time.Unix(sub.CurrentPeriodEnd, 0).UTC()
 	}
 	return snap, nil
+}
+
+// metaCount は契約のメタデータ key の数（無ければ 0）を読む。
+func metaCount(subID string, meta map[string]string, key string) (int, error) {
+	v, ok := meta[key]
+	if !ok {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("payjp: subscription %s: metadata %s %q is not a non-negative integer", subID, key, v)
+	}
+	return n, nil
 }

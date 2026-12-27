@@ -97,6 +97,10 @@ func (p *Provider) CreateCheckout(ctx context.Context, req billing.ProviderCheck
 	f.Set("mode", "subscription")
 	f.Set("line_items[0][price]", req.PriceID)
 	f.Set("line_items[0][quantity]", strconv.Itoa(req.Quantity))
+	if req.MachineQuantity > 0 {
+		f.Set("line_items[1][price]", req.MachinePriceID)
+		f.Set("line_items[1][quantity]", strconv.Itoa(req.MachineQuantity))
+	}
 	f.Set("success_url", req.SuccessURL)
 	f.Set("cancel_url", req.CancelURL)
 	if req.ClientReference != "" {

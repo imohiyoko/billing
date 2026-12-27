@@ -16,8 +16,68 @@ type Catalog interface {
 	Plan(provider, priceID string) (string, bool)
 }
 
+// MachineCatalog は、プランに足すサービスアカウントの枠の価格も引ける Catalog。
+type MachineCatalog interface {
+	// MachinePlan は決済サービス provider の価格 priceID が、どのプランのサービスアカウントの枠の価格かを返す。
+	MachinePlan(provider, priceID string) (string, bool)
+}
+
 // ErrUnknownPrice は Catalog に無い価格の契約を受け取った。設定を直してから決済サービスに再送させる。
 var ErrUnknownPrice = errors.New("billing: price is not in the catalog")
+
+// ErrItems は契約の品目の組み合わせが合わない（本体が 1 つでない、別のプランの枠の品目など）。
+var ErrItems = errors.New("billing: subscription items do not match the catalog")
+
+// terms は契約の品目を Catalog で読んだ中身。
+type terms struct {
+	PlanID       string
+	Seats        int
+	MachineSeats int
+}
+
+// termsOf は契約の品目を Catalog で読む。本体（プランそのものの価格）がちょうど 1 つと、そのプランのサービスアカウントの枠の
+// 品目が多くて 1 つ、であること。枠の品目が無ければ、契約のメタデータの数（snap.MachineSeats）を使う。
+// 始まっていない契約と終わった契約は、価格が設定から消えていても処理できる（終えるのは記録のプランで行う）ので、そのときは
+// 誤りにせず空のプランを返す。
+func (s *Service) termsOf(snap Snapshot) (terms, error) {
+	t := terms{MachineSeats: snap.MachineSeats}
+	mc, _ := s.Catalog.(MachineCatalog)
+	var bases, machines int
+	var machinePlan string
+	var unknown []string
+	for _, it := range snap.Items() {
+		if plan, ok := s.Catalog.Plan(snap.Provider, it.PriceID); ok {
+			t.PlanID, t.Seats = plan, it.Quantity
+			bases++
+			continue
+		}
+		if mc != nil {
+			if plan, ok := mc.MachinePlan(snap.Provider, it.PriceID); ok {
+				machinePlan, t.MachineSeats = plan, it.Quantity
+				machines++
+				continue
+			}
+		}
+		unknown = append(unknown, it.PriceID)
+	}
+	if snap.State == SubPending || snap.State == SubEnded {
+		if bases != 1 {
+			t.PlanID = ""
+		}
+		return t, nil
+	}
+	switch {
+	case len(unknown) > 0:
+		return t, fmt.Errorf("%w: %s %s", ErrUnknownPrice, snap.Provider, strings.Join(unknown, ","))
+	case bases != 1:
+		return t, fmt.Errorf("%w: %s has %d plan items", ErrItems, snap.SubscriptionID, bases)
+	case machines > 1:
+		return t, fmt.Errorf("%w: %s has %d service account items", ErrItems, snap.SubscriptionID, machines)
+	case machines == 1 && machinePlan != t.PlanID:
+		return t, fmt.Errorf("%w: %s: service account item is for plan %s, not %s", ErrItems, snap.SubscriptionID, machinePlan, t.PlanID)
+	}
+	return t, nil
+}
 
 // ErrNoOrg は利用権を付ける相手が契約のメタデータに無い。
 var ErrNoOrg = errors.New("billing: subscription has no org_id metadata")
@@ -48,14 +108,13 @@ func (s *Service) log() *slog.Logger {
 
 // Apply はスナップショットを契約に反映し、反映先に送る操作を積む。送るのは Dispatch。
 func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
-	planID, ok := s.Catalog.Plan(snap.Provider, snap.PriceID)
-	// 始まっていない契約と終わった契約は、価格が設定から消えていても処理できる（終えるのは記録のプランで行う）
-	if !ok && snap.State != SubPending && snap.State != SubEnded {
-		return fmt.Errorf("%w: %s %s", ErrUnknownPrice, snap.Provider, snap.PriceID)
+	t, err := s.termsOf(snap)
+	if err != nil {
+		return err
 	}
 	subID := SubscriptionID(snap.Provider, snap.SubscriptionID)
 	now := s.now()
-	_, err := s.Store.Update(ctx, snap.Provider+":"+snap.EventID, subID,
+	_, err = s.Store.Update(ctx, snap.Provider+":"+snap.EventID, subID,
 		func(sub Subscription, found bool) (Subscription, []Op, error) {
 			if found && snap.OccurredAt.Before(sub.LastEventAt) {
 				return sub, nil, nil // 古いスナップショット
@@ -72,7 +131,7 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 					sub.PayerOrgID = sub.OrgID
 				}
 			}
-			next, ops, err := plan(sub, snap, planID)
+			next, ops, err := plan(sub, snap, t)
 			if err != nil {
 				return sub, nil, err
 			}
@@ -117,12 +176,19 @@ func refsFrom(snap Snapshot) (sub, cust []ExternalRef) {
 	return sub, cust
 }
 
-// plan は今の記録 sub とスナップショットから、次の記録と送る操作を決める。
-func plan(sub Subscription, snap Snapshot, planID string) (Subscription, []Op, error) {
+// plan は今の記録 sub とスナップショット（品目を読んだ中身 t）から、次の記録と送る操作を決める。
+func plan(sub Subscription, snap Snapshot, t terms) (Subscription, []Op, error) {
 	var ops []Op
+	planID := t.PlanID
 	op := func(kind OpKind, planID string) Op {
 		return Op{SourceRef: sub.ID, Kind: kind, OrgID: sub.OrgID, PayerOrgID: sub.PayerOrgID,
-			PlanID: planID, Seats: snap.Quantity}
+			PlanID: planID, Seats: t.Seats, MachineSeats: t.MachineSeats}
+	}
+	// 一時停止は購入の取り消しではないので、そのときの数をそのまま載せる（Webhook と営業側に伝わる）
+	suspend := func() Op {
+		o := op(OpSuspend, planID)
+		o.Reason = ReasonUnpaid
+		return o
 	}
 	want := StatusNone
 	switch snap.State {
@@ -160,29 +226,31 @@ func plan(sub Subscription, snap Snapshot, planID string) (Subscription, []Op, e
 		}
 		ops = append(ops, op(OpGrant, planID))
 		if want == StatusSuspended {
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		}
 
 	case planID != sub.PlanID:
 		// プランを替えるときは、新しい利用権を付けてから古い方を終える（使えない時間を作らない）
 		ops = append(ops, op(OpGrant, planID), op(OpEnd, sub.PlanID))
 		if want == StatusSuspended {
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		}
 
 	default:
-		if snap.Quantity != sub.Seats && snap.Quantity > 0 {
+		// 人のシート数は 0 には変えない（シート制でないプラン）。サービスアカウントの枠は 0 にもできる（追加をやめる）
+		if (t.Seats != sub.Seats && t.Seats > 0) || t.MachineSeats != sub.MachineSeats {
 			ops = append(ops, op(OpSetSeats, planID))
 		}
 		switch {
 		case want == StatusSuspended && sub.Status == StatusActive:
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		case want == StatusActive && sub.Status == StatusSuspended:
 			ops = append(ops, op(OpResume, planID))
 		}
 	}
 	sub.PlanID = planID
-	sub.Seats = snap.Quantity
+	sub.Seats = t.Seats
+	sub.MachineSeats = t.MachineSeats
 	sub.Status = want
 	return sub, ops, nil
 }
@@ -202,7 +270,7 @@ func (s *Service) Tick(ctx context.Context) error {
 				return cur, nil, nil
 			}
 			ops := []Op{{Key: eventID, SourceRef: cur.ID, Kind: OpEnd, OrgID: cur.OrgID, PayerOrgID: cur.PayerOrgID,
-				PlanID: cur.PlanID, CreatedAt: now}}
+				PlanID: cur.PlanID, Seats: cur.Seats, MachineSeats: cur.MachineSeats, CreatedAt: now}}
 			if s.CRM != nil {
 				crm := crmOps(ops)
 				for i := range crm {

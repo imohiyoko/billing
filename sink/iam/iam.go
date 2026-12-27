@@ -32,15 +32,17 @@ type Sink struct {
 }
 
 type entitlement struct {
-	ID         string `json:"id"`
-	OrgID      string `json:"org_id"`
-	PlanID     string `json:"plan_id"`
-	Seats      int    `json:"seats"`
-	Source     string `json:"source"`
-	SourceRef  string `json:"source_ref"`
-	PayerOrgID string `json:"payer_org_id"`
-	Status     string `json:"status"`
-	Reason     string `json:"suspend_reason"`
+	ID     string `json:"id"`
+	OrgID  string `json:"org_id"`
+	PlanID string `json:"plan_id"`
+	Seats  int    `json:"seats"`
+	// MachineSeats は買い足したサービスアカウントの枠の数（iam の ADR 0148）。古い iam は返さないので 0 になる
+	MachineSeats int    `json:"machine_seats"`
+	Source       string `json:"source"`
+	SourceRef    string `json:"source_ref"`
+	PayerOrgID   string `json:"payer_org_id"`
+	Status       string `json:"status"`
+	Reason       string `json:"suspend_reason"`
 }
 
 type apiError struct {
@@ -173,6 +175,9 @@ func (s *Sink) apply(ctx context.Context, op billing.Op) error {
 		if op.Seats > 0 {
 			in["seats"] = op.Seats
 		}
+		if op.MachineSeats > 0 {
+			in["machine_seats"] = op.MachineSeats
+		}
 		return s.do(ctx, http.MethodPost, "/v1/admin/entitlements", in, nil)
 	case billing.OpEnd:
 		if cur == nil {
@@ -201,10 +206,18 @@ func (s *Sink) apply(ctx context.Context, op billing.Op) error {
 		}
 		return s.action(ctx, cur.ID, "resume", nil)
 	case billing.OpSetSeats:
-		if cur.Seats == op.Seats {
+		// 変わった数だけを送る。人のシート数は 0 にしない（シート制でないプランは 0 のまま）。サービスアカウントの枠は 0 にもできる
+		in := map[string]int{}
+		if op.Seats > 0 && cur.Seats != op.Seats {
+			in["seats"] = op.Seats
+		}
+		if cur.MachineSeats != op.MachineSeats {
+			in["machine_seats"] = op.MachineSeats
+		}
+		if len(in) == 0 {
 			return nil
 		}
-		return s.action(ctx, cur.ID, "set-seats", map[string]int{"seats": op.Seats})
+		return s.action(ctx, cur.ID, "set-seats", in)
 	}
 	return billing.Permanent(fmt.Errorf("iam: unknown operation %q", op.Kind))
 }
@@ -233,8 +246,8 @@ func (s *Sink) Entitlements(ctx context.Context, orgID string) ([]billing.SinkEn
 		default:
 			return nil, fmt.Errorf("iam: entitlement %s has unknown status %q", e.ID, e.Status)
 		}
-		out = append(out, billing.SinkEntitlement{SourceRef: e.SourceRef, PlanID: e.PlanID, Seats: e.Seats, Status: st,
-			SuspendReason: e.Reason})
+		out = append(out, billing.SinkEntitlement{SourceRef: e.SourceRef, PlanID: e.PlanID, Seats: e.Seats, MachineSeats: e.MachineSeats,
+			Status: st, SuspendReason: e.Reason})
 	}
 	return out, nil
 }
