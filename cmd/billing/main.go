@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/billing"
+	crmwebhook "github.com/imohiyoko/billing/crm/webhook"
 	"github.com/imohiyoko/billing/httpapi"
 	"github.com/imohiyoko/billing/provider/payjp"
 	"github.com/imohiyoko/billing/provider/stripe"
@@ -61,7 +62,7 @@ func run(logger *slog.Logger) error {
 		logger.Warn("billing: BILLING_DATABASE_URL is not set; using the in-memory store, state is lost on restart")
 		store = memory.New()
 	}
-	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, Logger: logger}
+	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, CRM: cfg.crm, Logger: logger}
 	go loop(ctx, svc, logger)
 
 	if cfg.apiKey == "" {
@@ -108,6 +109,7 @@ type config struct {
 	catalog     string
 	providers   []billing.Provider
 	sink        billing.Sink
+	crm         billing.CRM
 }
 
 func load(env func(string) string) (config, error) {
@@ -146,6 +148,17 @@ func load(env func(string) string) (config, error) {
 		c.sink = billing.NopSink{}
 	default:
 		return c, fmt.Errorf("BILLING_SINK must be iam, webhook or none (got %q)", kind)
+	}
+	switch kind := env("BILLING_CRM"); kind {
+	case "", "none":
+	case "webhook":
+		u, secret := env("CRM_WEBHOOK_URL"), env("CRM_WEBHOOK_SECRET")
+		if u == "" || secret == "" {
+			return c, errors.New("BILLING_CRM=webhook needs CRM_WEBHOOK_URL and CRM_WEBHOOK_SECRET")
+		}
+		c.crm = &crmwebhook.CRM{URL: u, Secret: secret, Client: client}
+	default:
+		return c, fmt.Errorf("BILLING_CRM must be webhook or none (got %q)", kind)
 	}
 	return c, nil
 }

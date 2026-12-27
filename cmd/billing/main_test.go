@@ -19,6 +19,8 @@ func TestLoad(t *testing.T) {
 		"bad sink":         {"BILLING_SINK", "nope"},
 		"iam without key":  {"BILLING_SINK", "iam"},
 		"webhook no setup": {"BILLING_SINK", "webhook"},
+		"crm no setup":     {"BILLING_CRM", "webhook"},
+		"bad crm":          {"BILLING_CRM", "salesforce"},
 	} {
 		m := map[string]string{}
 		for k, v := range base {

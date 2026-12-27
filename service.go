@@ -27,6 +27,7 @@ type Service struct {
 	Store   Store
 	Catalog Catalog
 	Sink    Sink
+	CRM     CRM // nil なら営業側には送らない
 	Logger  *slog.Logger
 	Now     func() time.Time
 }
@@ -76,6 +77,9 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 				return sub, nil, err
 			}
 			next.Refs, next.CustomerRefs = refsFrom(snap)
+			if s.CRM != nil {
+				ops = append(ops, crmOps(ops)...)
+			}
 			for i := range ops {
 				ops[i].Key = fmt.Sprintf("%s:%s:%d", snap.Provider, snap.EventID, i)
 				ops[i].CreatedAt = now
@@ -199,6 +203,13 @@ func (s *Service) Tick(ctx context.Context) error {
 			}
 			ops := []Op{{Key: eventID, SourceRef: cur.ID, Kind: OpEnd, OrgID: cur.OrgID, PayerOrgID: cur.PayerOrgID,
 				PlanID: cur.PlanID, CreatedAt: now}}
+			if s.CRM != nil {
+				crm := crmOps(ops)
+				for i := range crm {
+					crm[i].Key = eventID + ":crm"
+				}
+				ops = append(ops, crm...)
+			}
 			cur.Status = StatusEnded
 			return cur, ops, nil
 		})
@@ -209,7 +220,8 @@ func (s *Service) Tick(ctx context.Context) error {
 	return nil
 }
 
-// Dispatch は積んである操作を反映先に送る。同じ契約の操作は順番に送り、失敗したらその契約の残りは次回に回す。
+// Dispatch は積んである操作を反映先と営業側に送る。同じ契約・同じ送り先の操作は順番に送り、失敗したらその残りは
+// 次回に回す。営業側が落ちていても、利用権の反映は止めない。
 // 送り終えた数を返す。
 func (s *Service) Dispatch(ctx context.Context) (int, error) {
 	ops, err := s.Store.Pending(ctx, 100)
@@ -219,10 +231,18 @@ func (s *Service) Dispatch(ctx context.Context) (int, error) {
 	blocked := map[string]bool{}
 	sent := 0
 	for _, op := range ops {
-		if blocked[op.SourceRef] {
+		if blocked[op.HoldKey()] {
 			continue
 		}
-		err := s.Sink.Apply(ctx, op)
+		var err error
+		switch {
+		case op.Dest == DestCRM && s.CRM == nil:
+			s.log().Warn("billing: CRM is not configured; dropping CRM event", "key", op.Key)
+		case op.Dest == DestCRM:
+			err = s.notifyCRM(ctx, op)
+		default:
+			err = s.Sink.Apply(ctx, op)
+		}
 		var perm *PermanentError
 		switch {
 		case err == nil:
@@ -237,7 +257,7 @@ func (s *Service) Dispatch(ctx context.Context) (int, error) {
 			}
 		default:
 			s.log().Warn("billing: operation will be retried", "key", op.Key, "kind", op.Kind, "subscription", op.SourceRef, "err", err)
-			blocked[op.SourceRef] = true
+			blocked[op.HoldKey()] = true
 			if err := s.Store.Retry(ctx, op.Seq, err.Error()); err != nil {
 				return sent, err
 			}

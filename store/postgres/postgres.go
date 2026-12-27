@@ -206,7 +206,7 @@ func (s *Store) EndingBy(ctx context.Context, t time.Time) ([]billing.Subscripti
 
 func (s *Store) Pending(ctx context.Context, limit int) ([]billing.Op, error) {
 	// 同じ契約の前の操作が待ちなら後ろも出さないので、待ちのものも含めて順に読み、ここで選ぶ
-	rows, err := s.Pool.Query(ctx, `select seq, source_ref, payload, next_attempt_at from billing_outbox
+	rows, err := s.Pool.Query(ctx, `select seq, payload, next_attempt_at from billing_outbox
 		where not dead order by seq limit $1`, limit*4)
 	if err != nil {
 		return nil, err
@@ -217,22 +217,24 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]billing.Op, error) {
 	var out []billing.Op
 	for rows.Next() {
 		var seq int64
-		var ref string
 		var payload []byte
 		var next time.Time
-		if err := rows.Scan(&seq, &ref, &payload, &next); err != nil {
+		if err := rows.Scan(&seq, &payload, &next); err != nil {
 			return nil, err
 		}
-		if len(out) >= limit || held[ref] {
-			continue
-		}
-		if next.After(now) {
-			held[ref] = true
+		if len(out) >= limit {
 			continue
 		}
 		var op billing.Op
 		if err := json.Unmarshal(payload, &op); err != nil {
 			return nil, err
+		}
+		if held[op.HoldKey()] {
+			continue
+		}
+		if next.After(now) {
+			held[op.HoldKey()] = true
+			continue
 		}
 		op.Seq = seq
 		op.CreatedAt = op.CreatedAt.UTC()

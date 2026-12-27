@@ -92,7 +92,8 @@ const ReasonUnpaid = "unpaid"
 
 // Op は反映先へ送る操作。利用権は (SourceRef, PlanID) で特定する。反映先の ID は持たない。
 type Op struct {
-	Seq        int64  // 積んだ順。同じ契約の操作はこの順に送る
+	Seq        int64  // 積んだ順。同じ契約・同じ送り先の操作はこの順に送る
+	Dest       string // 送り先。空は利用権の反映先（Sink）、DestCRM は営業側（CRM）
 	Key        string // 冪等にするためのキー（イベント ID と並び順）
 	SourceRef  string // billing の契約 ID（Subscription.ID）
 	Kind       OpKind
@@ -103,6 +104,12 @@ type Op struct {
 	Reason     string    // suspend のとき
 	CreatedAt  time.Time // 積んだ時刻
 }
+
+// DestCRM は営業側に送る操作の送り先。そのときの Kind は CRMEventType の値。
+const DestCRM = "crm"
+
+// HoldKey は順番を守る単位（送り先と契約）。前の操作が待ちなら、同じ HoldKey の後ろの操作も待たせる。
+func (o Op) HoldKey() string { return o.Dest + "|" + o.SourceRef }
 
 // Sink は利用権の反映先。Apply は同じ Op を何度受けても結果が同じになるようにする。
 // やり直しても直らない失敗（設定の誤り、人の判断が要るもの）は Permanent で包んで返す。

@@ -261,3 +261,72 @@ func TestRefsFromMetadata(t *testing.T) {
 		t.Fatalf("subscription refs = %+v", sub.Refs)
 	}
 }
+
+type recCRM struct {
+	events []billing.CRMEvent
+	down   bool
+}
+
+func (r *recCRM) Notify(_ context.Context, ev billing.CRMEvent) error {
+	if r.down {
+		return errors.New("crm down")
+	}
+	r.events = append(r.events, ev)
+	return nil
+}
+
+func (r *recCRM) types() string {
+	var s []string
+	for _, ev := range r.events {
+		s = append(s, string(ev.Type))
+	}
+	r.events = nil
+	return strings.Join(s, " ")
+}
+
+func TestCRMEvents(t *testing.T) {
+	e := newEnv(t)
+	crm := &recCRM{}
+	e.svc.CRM = crm
+	ctx := context.Background()
+	snap := billing.Snapshot{Provider: "stripe", EventID: "evt_s", OccurredAt: e.now, SubscriptionID: "sub_1",
+		CustomerID: "cus_1", PriceID: "price_basic", Quantity: 1, State: billing.SubActive,
+		Metadata: map[string]string{"org_id": "org_1", "customer_ref.crm.account": "a1", "subscription_ref.crm.deal": "d1"}}
+	if err := e.svc.Apply(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	e.dispatch()
+	e.want("grant:basic")
+	if len(crm.events) != 1 {
+		t.Fatalf("events = %+v", crm.events)
+	}
+	ev := crm.events[0]
+	if ev.Type != billing.CRMStarted || ev.Seats != 1 || len(ev.CustomerRefs) != 2 || len(ev.SubscriptionRefs) != 1 ||
+		ev.SubscriptionRefs[0].ID != "d1" {
+		t.Fatalf("event = %+v", ev)
+	}
+	crm.events = nil
+
+	e.send(billing.SubActive, "price_pro", 1) // プランの付け替えは 1 つの変更
+	e.want("grant:pro end:basic")
+	if got := crm.types(); got != "subscription.changed" {
+		t.Fatalf("plan change = %q", got)
+	}
+
+	// 営業側が落ちていても利用権は止めない
+	crm.down = true
+	e.send(billing.SubUnpaid, "price_pro", 1)
+	e.want("suspend:pro")
+	crm.down = false
+	e.now = e.now.Add(time.Hour)
+	e.dispatch()
+	if got := crm.types(); got != "subscription.suspended" {
+		t.Fatalf("after recovery = %q", got)
+	}
+
+	e.send(billing.SubEnded, "price_pro", 1)
+	e.want("end:pro")
+	if got := crm.types(); got != "subscription.ended" {
+		t.Fatalf("end = %q", got)
+	}
+}

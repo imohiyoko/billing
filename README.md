@@ -4,6 +4,7 @@
 
 - 決済サービス: Stripe、PAY.JP
 - 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
+- 営業側（CRM）: 署名付きの汎用 Webhook、送らない
 
 > まだ作り始めたところで、本番で使える状態ではない（決済サービスとの突き合わせがまだ無い）。
 
@@ -67,6 +68,18 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
   [`sink/webhook`](sink/webhook/webhook.go) の先頭に書いてある。受け取る側は `id` で重複を捨てる。
 - **none**（`BILLING_SINK=none`）: どこにも送らない。
 
+### 営業側（CRM）
+
+契約の出来事（`subscription.started`・`changed`・`suspended`・`resumed`・`ended`）を、顧客と契約の外部の ID を
+添えて営業側に送る。営業側はその ID で取引先や商談を見つけて更新する。見込み客や商談そのものは営業側に置き、
+billing には持たない。
+
+- **webhook**（`BILLING_CRM=webhook`）: JSON で自前の CRM に POST する。本文の形は
+  [`crm/webhook`](crm/webhook/webhook.go) の先頭に、署名は利用権の Webhook と同じ。
+- Salesforce などは `billing.CRM`（`Notify`）を実装して `crm/<名前>` に足す。
+
+営業側に送れなくても、利用権の反映は止めない（送り先ごとに順番と再送を持つ）。
+
 ## 設定
 
 環境変数で渡す。決済サービスは、シークレットを設定したものだけが有効になる（両方でもよい）。
@@ -83,6 +96,8 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
 | `BILLING_SINK` | `iam`、`webhook`、`none` |
 | `IAM_BASE_URL`、`IAM_API_KEY` | `BILLING_SINK=iam` のとき |
 | `SINK_WEBHOOK_URL`、`SINK_WEBHOOK_SECRET` | `BILLING_SINK=webhook` のとき |
+| `BILLING_CRM` | `webhook` か `none`（既定） |
+| `CRM_WEBHOOK_URL`、`CRM_WEBHOOK_SECRET` | `BILLING_CRM=webhook` のとき |
 
 Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
@@ -116,6 +131,7 @@ go run ./cmd/billing
 
 - 決済サービス: `billing.Provider`（`ParseWebhook` と `Capabilities`）を実装して `provider/<名前>` に置き、
   `cmd/billing` で設定から選べるようにする。
+- 営業側: `billing.CRM`（`Notify`）を実装して `crm/<名前>` に置く。
 - 反映先: `billing.Sink`（`Apply`）を実装して `sink/<名前>` に置く。同じ操作を何度受けても結果が同じになるようにし、
   やり直しても直らない失敗は `billing.Permanent` で包んで返す。
 
