@@ -2,7 +2,10 @@ module github.com/imohiyoko/billing
 
 go 1.27
 
-require github.com/jackc/pgx/v5 v5.14.1
+require (
+	github.com/imohiyoko/imohiyoko-go v0.0.0-20261227122358-2122b2076b77
+	github.com/jackc/pgx/v5 v5.14.1
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

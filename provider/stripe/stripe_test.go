@@ -100,4 +100,8 @@ func TestRejectsBadSignatures(t *testing.T) {
 	if _, err := parse(t, good+",v1=00", body); err != nil {
 		t.Error(err)
 	}
+	// Stripe がテスト用に付ける v0 は読み飛ばす
+	if _, err := parse(t, good+",v0=6ffbb59b2300aae63f272406069a9788598b792a944a07aba816edb039989a39", body); err != nil {
+		t.Error(err)
+	}
 }

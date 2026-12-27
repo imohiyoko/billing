@@ -12,17 +12,14 @@ package webhook
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/imohiyoko/billing"
+	"github.com/imohiyoko/imohiyoko-go/webhook"
 )
 
 // Sink は billing.Sink を満たす。
@@ -46,14 +43,10 @@ type Payload struct {
 	Reason       string    `json:"reason,omitempty"`
 }
 
-// Sign は本文の署名ヘッダーの値を作る。受け取る側の確かめにも使える。
+// Sign は本文の署名ヘッダーの値を作る。形は imohiyoko-go の webhook.SignV1 と同じで、受け取る側は
+// webhook.VerifyV1 で確かめられる。
 func Sign(secret string, t time.Time, body []byte) string {
-	ts := strconv.FormatInt(t.Unix(), 10)
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(ts))
-	mac.Write([]byte("."))
-	mac.Write(body)
-	return "t=" + ts + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+	return webhook.SignV1([]byte(secret), t, body)
 }
 
 // Apply は billing.Sink を満たす。
