@@ -47,6 +47,12 @@ type Snapshot struct {
 const (
 	MetaOrgID      = "org_id"       // 利用権を付ける相手（Org や顧客の ID）
 	MetaPayerOrgID = "payer_org_id" // 負担する相手（省略すると org_id）
+
+	// MetaCustomerRef と MetaSubscriptionRef は外部の ID を書くキーの接頭辞。
+	// "customer_ref.<system>.<kind>" は顧客に、"subscription_ref.<system>.<kind>" は契約に付く。
+	// 例: customer_ref.salesforce.account = 001..., subscription_ref.salesforce.opportunity = 006...
+	MetaCustomerRef     = "customer_ref."
+	MetaSubscriptionRef = "subscription_ref."
 )
 
 // Capabilities は決済サービスが自分でできること。本体が補う範囲を決めるのに使う。
@@ -136,7 +142,37 @@ type Subscription struct {
 	Status      Status
 	EndsAt      *time.Time // 解約済みで、この時刻に終える
 	LastEventAt time.Time  // 反映した最新のスナップショットの時刻
+
+	// Refs はこの契約に付ける外部の ID（営業側の商談など）。CustomerRefs は負担する相手（顧客）に付ける外部の ID
+	// （決済サービスの顧客、営業側の取引先など）。どちらも保存のときに足すだけで、消さない。
+	Refs         []ExternalRef
+	CustomerRefs []ExternalRef
 }
+
+// Customer は billing の顧客。負担する相手（PayerOrgID）1 つに対応し、外部の ID を種類ごとにいくつでも持てる。
+// 名前や連絡先は持たない（営業側や iam が持つ）。
+type Customer struct {
+	OrgID string
+	Refs  []ExternalRef
+}
+
+// ExternalRef は外部のシステムの ID。(System, Kind, ID) は billing 全体で 1 つの持ち主にしか付かない。
+type ExternalRef struct {
+	System string // "stripe"、"salesforce"、"crm" など
+	Kind   string // "customer"、"account"、"opportunity" など
+	ID     string
+}
+
+// Owner は外部の ID の持ち主。
+type Owner struct {
+	Type string // "customer" か "subscription"
+	ID   string // 顧客なら OrgID、契約なら Subscription.ID
+}
+
+const (
+	OwnerCustomer     = "customer"
+	OwnerSubscription = "subscription"
+)
 
 // SubscriptionID は決済サービスの契約 ID から billing の契約 ID を作る。
 func SubscriptionID(provider, providerID string) string { return provider + ":" + providerID }

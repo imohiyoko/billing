@@ -5,7 +5,7 @@
 - 決済サービス: Stripe、PAY.JP
 - 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
 
-> まだ作り始めたところで、本番では使えない。記録はメモリにしか持たず、再起動すると消える（PostgreSQL のアダプタはこれから）。
+> まだ作り始めたところで、本番で使える状態ではない（購入の入り口と突き合わせがまだ無い）。
 
 ## 役割
 
@@ -44,6 +44,20 @@
 - **PAY.JP**: 定期課金（API v1）に数量が無いので、シート数は契約のメタデータ `seats` から読む。
   Webhook には署名が無く、アカウントごとのトークン（`X-Payjp-Webhook-Token`）で確かめる。
 
+### 顧客と外部の ID
+
+billing の顧客は、負担する相手（`payer_org_id`）1 つに対応する。顧客と契約には、外部のシステムの ID を
+種類ごとにいくつでも付けられる（決済サービスの顧客、営業側の取引先・商談など）。名前や連絡先は持たない。
+
+決済サービスの顧客 ID は自動で顧客に付く。ほかの ID は、契約のメタデータに次のキーで書く。
+
+| キー | 付く先 | 例 |
+| --- | --- | --- |
+| `customer_ref.<system>.<kind>` | 顧客 | `customer_ref.salesforce.account` |
+| `subscription_ref.<system>.<kind>` | 契約 | `subscription_ref.salesforce.opportunity` |
+
+1 つの ID は最初に付けた持ち主にだけ付き、後から別の持ち主には付け替えない。
+
 ### 反映先
 
 - **iam**（`BILLING_SINK=iam`）: `/v1/admin/entitlements` の下だけを使い、iam の内部には依存しない。
@@ -60,6 +74,7 @@
 | 名前 | 内容 |
 | --- | --- |
 | `BILLING_ADDR` | 待ち受けるアドレス（既定 `:8080`） |
+| `BILLING_DATABASE_URL` | PostgreSQL の接続先。表は起動時に作る。無ければメモリに持つ（再起動で消える） |
 | `BILLING_CATALOG` | 価格とプランの対応のファイル（[例](example.catalog.json)） |
 | `STRIPE_WEBHOOK_SECRET` | Stripe の Webhook の署名シークレット（`whsec_...`） |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
@@ -82,7 +97,6 @@ go run ./cmd/billing
 
 ## これから
 
-- PostgreSQL のストア
 - 購入の入り口（決済画面と顧客ポータルのリンクを作る API）
 - 決済サービスと反映先の突き合わせ
 - 決済サービスにできないことの補い（請求書など）

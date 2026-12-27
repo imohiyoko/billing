@@ -1,0 +1,56 @@
+-- billing の表。Migrate が起動のたびに流すので、何度流しても同じ結果になるように書く。
+
+-- 処理済みの決済サービスのイベント（重複の判定）
+create table if not exists billing_events (
+    id         text primary key,
+    seen_at    timestamptz not null default now()
+);
+
+-- 顧客。負担する相手（payer_org_id）1 つに 1 行。名前や連絡先は持たない
+create table if not exists billing_customers (
+    org_id     text primary key,
+    created_at timestamptz not null default now()
+);
+
+-- 契約と、反映先に今どう伝えてあるか
+create table if not exists billing_subscriptions (
+    id            text primary key,          -- <決済サービス>:<契約 ID>
+    provider      text not null,
+    provider_id   text not null,
+    customer_id   text not null default '',  -- 決済サービスの顧客 ID
+    org_id        text not null default '',
+    payer_org_id  text not null default '',
+    plan_id       text not null default '',
+    seats         integer not null default 0,
+    status        text not null default '',
+    ends_at       timestamptz,
+    last_event_at timestamptz not null
+);
+create index if not exists billing_subscriptions_ends_at on billing_subscriptions (ends_at) where ends_at is not null;
+
+-- 外部のシステムの ID（決済サービスの顧客、営業側の取引先・商談など）。1 つの ID の持ち主は 1 つだけ
+create table if not exists billing_external_refs (
+    system      text not null,
+    kind        text not null,
+    external_id text not null,
+    owner_type  text not null check (owner_type in ('customer', 'subscription')),
+    owner_id    text not null,
+    created_at  timestamptz not null default now(),
+    primary key (system, kind, external_id)
+);
+create index if not exists billing_external_refs_owner on billing_external_refs (owner_type, owner_id);
+
+-- 反映先へ送る操作の待ち行列
+create table if not exists billing_outbox (
+    seq             bigserial primary key,
+    key             text not null unique,
+    source_ref      text not null,
+    kind            text not null,
+    payload         jsonb not null,
+    attempts        integer not null default 0,
+    next_attempt_at timestamptz not null,
+    last_error      text not null default '',
+    dead            boolean not null default false,
+    created_at      timestamptz not null
+);
+create index if not exists billing_outbox_pending on billing_outbox (seq) where not dead;

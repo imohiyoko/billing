@@ -21,6 +21,7 @@ import (
 	"github.com/imohiyoko/billing/sink/iam"
 	"github.com/imohiyoko/billing/sink/webhook"
 	"github.com/imohiyoko/billing/store/memory"
+	"github.com/imohiyoko/billing/store/postgres"
 )
 
 func main() {
@@ -45,11 +46,22 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	logger.Warn("billing: using the in-memory store; state is lost on restart")
-	svc := &billing.Service{Store: memory.New(), Catalog: catalog, Sink: cfg.sink, Logger: logger}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	var store billing.Store
+	if cfg.databaseURL != "" {
+		pg, err := postgres.Open(ctx, cfg.databaseURL)
+		if err != nil {
+			return err
+		}
+		defer pg.Close()
+		store = pg
+	} else {
+		logger.Warn("billing: BILLING_DATABASE_URL is not set; using the in-memory store, state is lost on restart")
+		store = memory.New()
+	}
+	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, Logger: logger}
 	go loop(ctx, svc, logger)
 
 	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, logger),
@@ -87,14 +99,15 @@ func loop(ctx context.Context, svc *billing.Service, logger *slog.Logger) {
 }
 
 type config struct {
-	addr      string
-	catalog   string
-	providers []billing.Provider
-	sink      billing.Sink
+	addr        string
+	databaseURL string
+	catalog     string
+	providers   []billing.Provider
+	sink        billing.Sink
 }
 
 func load(env func(string) string) (config, error) {
-	c := config{addr: env("BILLING_ADDR"), catalog: env("BILLING_CATALOG")}
+	c := config{addr: env("BILLING_ADDR"), catalog: env("BILLING_CATALOG"), databaseURL: env("BILLING_DATABASE_URL")}
 	if c.addr == "" {
 		c.addr = ":8080"
 	}

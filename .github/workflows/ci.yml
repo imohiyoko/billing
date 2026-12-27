@@ -14,6 +14,19 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: billing
+          POSTGRES_PASSWORD: billing
+          POSTGRES_DB: billing
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U billing" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # PostgreSQL のストアの契約テスト（未設定ならスキップする）
+      BILLING_TEST_POSTGRES: postgres://billing:billing@127.0.0.1:5432/billing?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

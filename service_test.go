@@ -236,3 +236,28 @@ func TestEndWithRemovedPrice(t *testing.T) {
 	e.send(billing.SubEnded, "price_gone", 1)
 	e.want("end:basic")
 }
+
+func TestRefsFromMetadata(t *testing.T) {
+	e := newEnv(t)
+	snap := billing.Snapshot{Provider: "stripe", EventID: "evt_r", OccurredAt: e.now, SubscriptionID: "sub_1",
+		CustomerID: "cus_9", PriceID: "price_basic", Quantity: 1, State: billing.SubActive,
+		Metadata: map[string]string{
+			"org_id": "org_1", "payer_org_id": "org_pay",
+			"customer_ref.salesforce.account":         "001",
+			"subscription_ref.salesforce.opportunity": "006",
+			"customer_ref.broken":                     "x", // 種類が無いものは無視する
+		}}
+	ctx := context.Background()
+	if err := e.svc.Apply(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, _ := e.store.Customer(ctx, "org_pay")
+	want := []billing.ExternalRef{{System: "salesforce", Kind: "account", ID: "001"}, {System: "stripe", Kind: "customer", ID: "cus_9"}}
+	if !ok || len(c.Refs) != 2 || c.Refs[0] != want[0] || c.Refs[1] != want[1] {
+		t.Fatalf("customer = %+v", c)
+	}
+	sub, _, _ := e.store.Subscription(ctx, "stripe:sub_1")
+	if len(sub.Refs) != 1 || sub.Refs[0] != (billing.ExternalRef{System: "salesforce", Kind: "opportunity", ID: "006"}) {
+		t.Fatalf("subscription refs = %+v", sub.Refs)
+	}
+}
