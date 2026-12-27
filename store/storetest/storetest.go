@@ -158,7 +158,17 @@ func testOutbox(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	if _, err := s.Update(ctx, "e2", "b", put(b, op("b1", "b", billing.OpGrant))); err != nil {
 		t.Fatal(err)
 	}
-	ops, err := s.Pending(ctx, 10)
+	crm := op("a-crm", "a", billing.OpKind(billing.CRMStarted))
+	crm.Dest = billing.DestCRM
+	if _, err := s.Update(ctx, "e3", "a", put(a, crm)); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.Pending(ctx, 10)
+	if err != nil || len(all) != 4 || all[3].Dest != billing.DestCRM {
+		t.Fatalf("pending with crm = %+v %v", all, err)
+	}
+	crmSeq := all[3].Seq
+	ops := all[:3]
 	if err != nil || len(ops) != 3 {
 		t.Fatalf("pending = %+v %v", ops, err)
 	}
@@ -182,8 +192,12 @@ func testOutbox(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	if err := s.Done(ctx, ops[2].Seq); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Pending(ctx, 10); len(got) != 0 {
+	// 送り先が違えば待たせない
+	if got, _ := s.Pending(ctx, 10); len(got) != 1 || got[0].Seq != crmSeq {
 		t.Fatalf("pending while waiting = %+v", got)
+	}
+	if err := s.Done(ctx, crmSeq); err != nil {
+		t.Fatal(err)
 	}
 	clock.T = t0.Add(time.Hour)
 	got, _ := s.Pending(ctx, 10)

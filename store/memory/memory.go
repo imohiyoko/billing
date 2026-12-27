@@ -152,11 +152,11 @@ func (s *Store) Pending(_ context.Context, limit int) ([]billing.Op, error) {
 			break
 		}
 		// 同じ契約の前の操作が待ちなら、後ろの操作も出さない（順番を守る）
-		if held[e.op.SourceRef] {
+		if held[e.op.HoldKey()] {
 			continue
 		}
 		if e.next.After(now) {
-			held[e.op.SourceRef] = true
+			held[e.op.HoldKey()] = true
 			continue
 		}
 		out = append(out, e.op)
