@@ -195,6 +195,22 @@ func (s *Store) FindRef(ctx context.Context, ref billing.ExternalRef) (billing.O
 	return o, err == nil, err
 }
 
+func (s *Store) Subscriptions(ctx context.Context, after string, limit int) ([]billing.Subscription, error) {
+	rows, err := s.Pool.Query(ctx, `select `+subColumns+` from billing_subscriptions where id > $1 order by id limit $2`,
+		after, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (billing.Subscription, error) { return scanSub(row) })
+}
+
+func (s *Store) HasPending(ctx context.Context, subID, dest string) (bool, error) {
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `select exists (select 1 from billing_outbox
+		where not dead and source_ref = $1 and coalesce(payload->>'Dest', '') = $2)`, subID, dest).Scan(&ok)
+	return ok, err
+}
+
 func (s *Store) EndingBy(ctx context.Context, t time.Time) ([]billing.Subscription, error) {
 	rows, err := s.Pool.Query(ctx, `select `+subColumns+` from billing_subscriptions
 		where ends_at is not null and ends_at <= $1 and status <> $2 order by id`, t, string(billing.StatusEnded))

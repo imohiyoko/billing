@@ -21,6 +21,83 @@ func Run(t *testing.T, newStore func(t *testing.T, clock *Clock) billing.Store) 
 	t.Run("Refs", func(t *testing.T) { testRefs(t, newStore) })
 	t.Run("Outbox", func(t *testing.T) { testOutbox(t, newStore) })
 	t.Run("EndingBy", func(t *testing.T) { testEndingBy(t, newStore) })
+	t.Run("ListAndPending", func(t *testing.T) { testList(t, newStore) })
+}
+
+func testList(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
+	ctx := context.Background()
+	s := newStore(t, &Clock{T: t0})
+	for i, id := range []string{"stripe:c", "stripe:a", "payjp:b"} {
+		sub := billing.Subscription{ID: id, Provider: "p", ProviderID: id, Status: billing.StatusActive, LastEventAt: t0}
+		var ops []billing.Op
+		if id == "stripe:a" {
+			ops = []billing.Op{
+				{Key: "k1", SourceRef: id, Kind: billing.OpGrant, CreatedAt: t0},
+				{Key: "k2", Dest: billing.DestCRM, SourceRef: id, Kind: "started", CreatedAt: t0},
+			}
+		}
+		if _, err := s.Update(ctx, "e"+string(rune('0'+i)), id, put(sub, ops...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	after := ""
+	for {
+		page, err := s.Subscriptions(ctx, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, sub := range page {
+			ids = append(ids, sub.ID)
+		}
+		after = page[len(page)-1].ID
+	}
+	if want := []string{"payjp:b", "stripe:a", "stripe:c"}; !slicesEqual(ids, want) {
+		t.Fatalf("Subscriptions = %v, want %v", ids, want)
+	}
+
+	has := func(sub, dest string) bool {
+		t.Helper()
+		ok, err := s.HasPending(ctx, sub, dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !has("stripe:a", "") || !has("stripe:a", billing.DestCRM) || has("stripe:c", "") {
+		t.Fatal("HasPending before sending")
+	}
+	ops, err := s.Pending(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range ops {
+		if op.Dest == "" {
+			if err := s.Done(ctx, op.Seq); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := s.Dead(ctx, op.Seq, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if has("stripe:a", "") || has("stripe:a", billing.DestCRM) {
+		t.Fatal("HasPending after done/dead")
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 var t0 = time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)

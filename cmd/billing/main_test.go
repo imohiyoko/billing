@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoad(t *testing.T) {
@@ -10,8 +11,17 @@ func TestLoad(t *testing.T) {
 	base := map[string]string{"BILLING_CATALOG": "c.json", "STRIPE_WEBHOOK_SECRET": "whsec", "BILLING_SINK": "none"}
 
 	c, err := load(env(base))
-	if err != nil || c.addr != ":8080" || len(c.providers) != 1 {
+	if err != nil || c.addr != ":8080" || len(c.providers) != 1 || len(c.listers) != 0 || c.reconcileEvery != time.Hour {
 		t.Fatalf("%+v %v", c, err)
+	}
+	withKeys := map[string]string{"STRIPE_SECRET_KEY": "rk", "PAYJP_WEBHOOK_TOKEN": "whook", "PAYJP_SECRET_KEY": "sk",
+		"BILLING_RECONCILE_INTERVAL": "0"}
+	for k, v := range base {
+		withKeys[k] = v
+	}
+	c, err = load(env(withKeys))
+	if err != nil || len(c.listers) != 2 || c.reconcileEvery != 0 {
+		t.Fatalf("with keys: %+v %v", c, err)
 	}
 	for name, change := range map[string][2]string{
 		"no catalog":       {"BILLING_CATALOG", ""},
@@ -21,6 +31,7 @@ func TestLoad(t *testing.T) {
 		"webhook no setup": {"BILLING_SINK", "webhook"},
 		"crm no setup":     {"BILLING_CRM", "webhook"},
 		"bad crm":          {"BILLING_CRM", "salesforce"},
+		"bad interval":     {"BILLING_RECONCILE_INTERVAL", "hourly"},
 	} {
 		m := map[string]string{}
 		for k, v := range base {

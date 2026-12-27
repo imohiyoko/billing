@@ -168,3 +168,19 @@ func TestErrors(t *testing.T) {
 		t.Fatalf("403: %v", err)
 	}
 }
+
+func TestEntitlements(t *testing.T) {
+	f, s := setup(t)
+	f.ents = []*entitlement{
+		{ID: "ent_1", OrgID: "org_1", PlanID: "basic", Seats: 3, Source: "subscription", SourceRef: "stripe:sub_1", Status: "suspended"},
+		{ID: "ent_2", OrgID: "org_1", PlanID: "trial", Source: "manual", Status: "active"},
+		{ID: "ent_3", OrgID: "org_2", PlanID: "basic", Source: "subscription", SourceRef: "stripe:sub_2", Status: "active"},
+	}
+	got, err := s.Entitlements(context.Background(), "org_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (billing.SinkEntitlement{SourceRef: "stripe:sub_1", PlanID: "basic", Seats: 3, Status: billing.StatusSuspended}) {
+		t.Fatalf("entitlements = %+v", got)
+	}
+}

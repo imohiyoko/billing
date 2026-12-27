@@ -128,6 +128,33 @@ func (s *Store) FindRef(_ context.Context, ref billing.ExternalRef) (billing.Own
 	return o, ok, nil
 }
 
+func (s *Store) Subscriptions(_ context.Context, after string, limit int) ([]billing.Subscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []billing.Subscription
+	for id, sub := range s.subs {
+		if id > after {
+			out = append(out, sub)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) HasPending(_ context.Context, subID, dest string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.queue {
+		if e.op.SourceRef == subID && e.op.Dest == dest {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Store) EndingBy(_ context.Context, t time.Time) ([]billing.Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

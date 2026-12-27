@@ -93,6 +93,8 @@ billing には持たない。
 | `STRIPE_SECRET_KEY` | 決済画面と顧客ポータルを作るときの Stripe の API キー。権限を絞った制限付きキー（`rk_...`）を勧める |
 | `BILLING_API_KEY` | 購入の入り口の API の鍵。無ければ API を出さない |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
+| `PAYJP_SECRET_KEY` | 突き合わせで定期課金の一覧を読むときの PAY.JP の API キー（無ければ突き合わせない） |
+| `BILLING_RECONCILE_INTERVAL` | 突き合わせの間隔（既定 `1h`、`0` で止める） |
 | `BILLING_SINK` | `iam`、`webhook`、`none` |
 | `IAM_BASE_URL`、`IAM_API_KEY` | `BILLING_SINK=iam` のとき |
 | `SINK_WEBHOOK_URL`、`SINK_WEBHOOK_SECRET` | `BILLING_SINK=webhook` のとき |
@@ -127,6 +129,18 @@ PAY.JP は API v1 にこの形の決済画面が無いので、`501 unsupported`
 go run ./cmd/billing
 ```
 
+### 突き合わせ
+
+Webhook の取りこぼしや反映の失敗で生まれたずれを、`BILLING_RECONCILE_INTERVAL` ごとに見つけて直す。結果はログに出る。
+
+- 決済サービスとの突き合わせ: API キー（`STRIPE_SECRET_KEY`・`PAYJP_SECRET_KEY`）がある決済サービスの契約の一覧を読み、
+  記録と違う契約を、読み始めた時刻のスナップショットとして取り込む。その後に届いたイベントの方が勝つ。
+  記録に無い契約は使える状態のものだけを取り込む。billing では使える状態なのに一覧に無い契約は、直さずに
+  `missing` としてログに出す（人が見る）。
+- 反映先との突き合わせ: 反映先が読めるとき（`iam`）、利用権を記録に合わせる操作を積む。付いていない・止まっていない・
+  席の数が違う・終えていない利用権を直す。反映先への操作が待ちの契約は、送り終えれば合うので見ない。
+  billing の記録を正とするので、反映先で人が終えた利用権も付け直す。止めたいときは決済サービス側で契約を止める。
+
 ## 決済サービスや反映先を足す
 
 - 決済サービス: `billing.Provider`（`ParseWebhook` と `Capabilities`）を実装して `provider/<名前>` に置き、
@@ -134,10 +148,10 @@ go run ./cmd/billing
 - 営業側: `billing.CRM`（`Notify`）を実装して `crm/<名前>` に置く。
 - 反映先: `billing.Sink`（`Apply`）を実装して `sink/<名前>` に置く。同じ操作を何度受けても結果が同じになるようにし、
   やり直しても直らない失敗は `billing.Permanent` で包んで返す。
+- 突き合わせ: 決済サービスは `billing.SubscriptionLister`、反映先は `billing.SinkReader` を実装すると対象になる。
 
 ## これから
 
-- 決済サービスと反映先の突き合わせ
 - 決済サービスにできないことの補い（請求書など）
 
 ## ライセンス

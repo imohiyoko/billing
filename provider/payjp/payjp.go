@@ -3,6 +3,7 @@
 //
 // PAY.JP の定期課金には数量が無いので、シート数は契約のメタデータ seats から読む（無ければ 0）。
 // 解約（canceled）した契約は期間の終わりまで使え、終わりは billing の Tick が処理する。
+// 削除した定期課金は一覧に出なくなるので、突き合わせでは billing の Missing に出る。
 package payjp
 
 import (
@@ -27,6 +28,11 @@ const MetaSeats = "seats"
 type Provider struct {
 	// WebhookToken は管理画面に出る Webhook のトークン（whook_...）。PAY.JP は署名をしないので、このトークンを比べる。
 	WebhookToken string
+
+	// SecretKey は API の秘密鍵（sk_...）。突き合わせで定期課金の一覧を読むときだけ使う。
+	SecretKey string
+	APIBase   string // 空なら DefaultAPIBase
+	Client    *http.Client
 }
 
 func (p *Provider) Name() string { return Name }
@@ -70,9 +76,20 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	if err := json.Unmarshal(ev.Data, &sub); err != nil {
 		return nil, fmt.Errorf("payjp: subscription: %w", err)
 	}
+	snap, err := sub.snapshot(ev.Type == "subscription.deleted")
+	if err != nil {
+		return nil, err
+	}
+	snap.EventID = ev.ID
+	snap.OccurredAt = time.Unix(ev.Created, 0).UTC()
+	return []billing.Snapshot{snap}, nil
+}
+
+// snapshot は定期課金のオブジェクトをスナップショットに変える。EventID と OccurredAt は埋めない。
+func (sub subscription) snapshot(deleted bool) (billing.Snapshot, error) {
 	var state billing.SubState
 	switch {
-	case ev.Type == "subscription.deleted":
+	case deleted:
 		state = billing.SubEnded
 	case sub.Status == "active" || sub.Status == "trial":
 		state = billing.SubActive
@@ -82,20 +99,18 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	case sub.Status == "canceled":
 		state = billing.SubCanceling
 	default:
-		return nil, fmt.Errorf("payjp: unknown subscription status %q", sub.Status)
+		return billing.Snapshot{}, fmt.Errorf("payjp: unknown subscription status %q", sub.Status)
 	}
 	seats := 0
 	if v, ok := sub.Metadata[MetaSeats]; ok {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
-			return nil, fmt.Errorf("payjp: subscription %s: metadata seats %q is not a non-negative integer", sub.ID, v)
+			return billing.Snapshot{}, fmt.Errorf("payjp: subscription %s: metadata seats %q is not a non-negative integer", sub.ID, v)
 		}
 		seats = n
 	}
 	snap := billing.Snapshot{
 		Provider:       Name,
-		EventID:        ev.ID,
-		OccurredAt:     time.Unix(ev.Created, 0).UTC(),
 		SubscriptionID: sub.ID,
 		CustomerID:     sub.Customer,
 		PriceID:        sub.Plan.ID,
@@ -106,5 +121,5 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 	if sub.CurrentPeriodEnd > 0 {
 		snap.PeriodEnd = time.Unix(sub.CurrentPeriodEnd, 0).UTC()
 	}
-	return []billing.Snapshot{snap}, nil
+	return snap, nil
 }
