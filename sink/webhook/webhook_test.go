@@ -2,6 +2,9 @@ package webhook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/billing"
+	"github.com/imohiyoko/imohiyoko-go/webhook"
 )
 
 func TestApply(t *testing.T) {
@@ -51,4 +55,22 @@ func TestApply(t *testing.T) {
 	if err := s.Apply(ctx, op); !errors.As(err, &perm) {
 		t.Fatalf("400: %v", err)
 	}
+}
+
+func TestSignMatchesShared(t *testing.T) {
+	// 受け取る側が imohiyoko-go の webhook.VerifyV1 で確かめられる
+	at := time.Unix(1798329600, 0)
+	sig := Sign("s3cret", at, []byte(`{"id":"x"}`))
+	if sig != "t=1798329600,v1="+hexMAC("s3cret", "1798329600.{\"id\":\"x\"}") {
+		t.Fatalf("形が変わった：%s", sig)
+	}
+	if err := webhook.VerifyV1(sig, []byte(`{"id":"x"}`), [][]byte{[]byte("s3cret")}, webhook.Options{Now: func() time.Time { return at }}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hexMAC(secret, msg string) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(msg))
+	return hex.EncodeToString(m.Sum(nil))
 }

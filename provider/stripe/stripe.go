@@ -5,18 +5,15 @@
 package stripe
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/imohiyoko/billing"
+	"github.com/imohiyoko/imohiyoko-go/webhook"
 )
 
 // Name はこのアダプタの名前。
@@ -42,55 +39,20 @@ func (p *Provider) Capabilities() billing.Capabilities {
 	return billing.Capabilities{Quantity: true, Proration: true, Retry: true, Invoices: true, Tax: true}
 }
 
-func (p *Provider) now() time.Time {
-	if p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
-}
-
 // Verify は Stripe-Signature ヘッダーを確かめる（https://docs.stripe.com/webhooks#verify-manually）。
 func (p *Provider) Verify(header string, body []byte) error {
 	if p.WebhookSecret == "" {
 		return fmt.Errorf("%w: webhook secret is not set", billing.ErrUnauthenticated)
 	}
-	var ts string
-	var sigs []string
-	for part := range strings.SplitSeq(header, ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "t":
-			ts = v
-		case "v1":
-			sigs = append(sigs, v)
-		}
-	}
-	sec, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil || len(sigs) == 0 {
-		return fmt.Errorf("%w: malformed Stripe-Signature", billing.ErrUnauthenticated)
-	}
-	tol := p.Tolerance
-	if tol == 0 {
-		tol = 5 * time.Minute
-	}
-	if d := p.now().Sub(time.Unix(sec, 0)); d > tol || d < -tol {
+	// Stripe-Signature は Billing-Signature と同じ形（t=…,v1=…）。v0 などほかの項目は読み飛ばす
+	err := webhook.VerifyV1(header, body, [][]byte{[]byte(p.WebhookSecret)}, webhook.Options{Tolerance: p.Tolerance, Now: p.Now})
+	switch {
+	case errors.Is(err, webhook.ErrExpired):
 		return fmt.Errorf("%w: timestamp outside tolerance", billing.ErrUnauthenticated)
+	case err != nil:
+		return fmt.Errorf("%w: malformed Stripe-Signature or signature mismatch", billing.ErrUnauthenticated)
 	}
-	mac := hmac.New(sha256.New, []byte(p.WebhookSecret))
-	mac.Write([]byte(ts))
-	mac.Write([]byte("."))
-	mac.Write(body)
-	want := mac.Sum(nil)
-	for _, s := range sigs {
-		got, err := hex.DecodeString(s)
-		if err == nil && hmac.Equal(got, want) {
-			return nil
-		}
-	}
-	return fmt.Errorf("%w: signature mismatch", billing.ErrUnauthenticated)
+	return nil
 }
 
 type event struct {

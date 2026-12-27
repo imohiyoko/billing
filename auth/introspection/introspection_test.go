@@ -39,8 +39,11 @@ func TestAuthenticate(t *testing.T) {
 		w.Write([]byte(responses[r.Form.Get("token")]))
 	}))
 	defer srv.Close()
-	a := &Authenticator{URL: srv.URL, ClientID: "billing:api", ClientSecret: "s&cret", Audience: "https://billing.example",
-		Client: srv.Client(), Now: func() time.Time { return now }}
+	newAuth := func() *Authenticator {
+		return &Authenticator{URL: srv.URL, ClientID: "billing:api", ClientSecret: "s&cret", Audience: "https://billing.example",
+			Client: srv.Client(), Now: func() time.Time { return now }}
+	}
+	a := newAuth()
 	ctx := context.Background()
 
 	c, err := a.Authenticate(ctx, "sat_ok")
@@ -59,13 +62,13 @@ func TestAuthenticate(t *testing.T) {
 	if _, err := a.Authenticate(ctx, "boom"); err == nil || errors.Is(err, httpapi.ErrUnauthenticated) {
 		t.Errorf("server error: %v", err)
 	}
-	bad := *a
+	bad := newAuth()
 	bad.ClientSecret = "wrong"
 	if _, err := bad.Authenticate(ctx, "sat_ok"); err == nil || errors.Is(err, httpapi.ErrUnauthenticated) {
 		t.Errorf("bad client secret: %v", err)
 	}
 	// aud を確かめない設定なら、aud の無いトークンも通る
-	noAud := *a
+	noAud := newAuth()
 	noAud.Audience = ""
 	if _, err := noAud.Authenticate(ctx, "sat_noaud"); err != nil {
 		t.Errorf("no audience check: %v", err)
