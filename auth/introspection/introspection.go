@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/billing/httpapi"
+	"github.com/imohiyoko/imohiyoko-go/audit"
 	"github.com/imohiyoko/imohiyoko-go/introspect"
 )
 
@@ -56,5 +57,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (httpapi
 	if id == "" {
 		return httpapi.Caller{}, fmt.Errorf("%w: active token has neither sub nor client_id", httpapi.ErrUnauthenticated)
 	}
-	return httpapi.Caller{ID: id, OrgID: t.OrgID, Scopes: t.Scopes}, nil
+	typ := audit.ActorServiceAccount
+	if t.PrincipalType == audit.ActorUser {
+		typ = audit.ActorUser
+	}
+	return httpapi.Caller{ID: id, OrgID: t.OrgID, Scopes: t.Scopes, Type: typ, ClientID: t.ClientID}, nil
 }

@@ -121,6 +121,11 @@ billing には持たない。
 | `SINK_WEBHOOK_URL`、`SINK_WEBHOOK_SECRET` | `BILLING_SINK=webhook` のとき |
 | `BILLING_CRM` | `webhook` か `none`（既定） |
 | `CRM_WEBHOOK_URL`、`CRM_WEBHOOK_SECRET` | `BILLING_CRM=webhook` のとき |
+| `BILLING_USAGE` | 購入の入り口の API の呼び出しのまとめ。`ocsf`、`json`、`off`（既定） |
+| `BILLING_USAGE_FILE` | まとめの出力先のファイル（無ければ標準出力） |
+| `BILLING_USAGE_PREFIX_KEY` | 接続元の範囲を HMAC にする鍵のファイル。`BILLING_USAGE` を使うときに要る。無ければ最初の起動で作る |
+| `BILLING_USAGE_DETECTOR_DIR` | 使い方の変化の検知の、呼び出し元ごとのいつもの値を置くディレクトリ（無ければ検知しない） |
+| `BILLING_USAGE_DETECTOR_KEY` | いつもの値に使う鍵のファイル。`BILLING_USAGE_DETECTOR_DIR` を使うときに要る。無ければ最初の起動で作る |
 
 Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
@@ -159,6 +164,17 @@ PAY.JP は API v1 にこの形の決済画面が無いので、`501 unsupported`
 ```sh
 go run ./cmd/billing
 ```
+
+### 呼び出しのまとめと使い方の変化の検知
+
+`BILLING_USAGE` を付けると、購入の入り口の API の呼び出しを、呼び出し元・操作・連携先・UA の種類・接続元の範囲ごとに
+1 時間ずつまとめて出す（imohiyoko-go の `usage`。`ocsf` なら OCSF の API Activity）。SIEM に入れて調べる。
+確かめられた呼び出し元だけを数える（トークンが通らない呼び出しは数えず、スコープが足りない呼び出しは失敗として数える）。
+
+`BILLING_USAGE_DETECTOR_DIR` も付けると、まとめを呼び出し元ごとのいつもの値と比べ、いつもと違う使い方（初めての接続元、
+初めての操作、急な増加など）を見つけて、ログと、まとめと同じ出力（OCSF の Detection Finding）に出す（`usage/baseline`）。
+操作の重要度は [`httpapi/usage.go`](httpapi/usage.go)（購入の手続きは confidential、顧客ポータルは restricted）。
+呼び出し元はサービスアカウントや連携先なので、iam には知らせない（答える本人がいない）。
 
 ### 突き合わせ
 

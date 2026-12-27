@@ -20,6 +20,7 @@ func TestAuthenticate(t *testing.T) {
 		"sat_other":   `{"active":true,"sub":"sa_1","aud":"https://other"}`,
 		"sat_noaud":   `{"active":true,"sub":"sa_1","token_type":"api_key"}`,
 		"sat_expired": `{"active":true,"sub":"sa_1","aud":"https://billing.example","exp":1799999999}`,
+		"user_ok":     `{"active":true,"sub":"u_1","client_id":"portal-app","principal_type":"user","aud":"https://billing.example","org_id":"org_1"}`,
 		"sat_dpop":    `{"active":true,"sub":"sa_1","aud":"https://billing.example","cnf":{"jkt":"abc"}}`,
 		"sat_nobody":  `{"active":true,"aud":"https://billing.example"}`,
 		"sat_off":     `{"active":false}`,
@@ -50,7 +51,13 @@ func TestAuthenticate(t *testing.T) {
 	if err != nil || c.ID != "sa_1" || c.OrgID != "org_1" || !slices.Equal(c.Scopes, []string{"billing:checkout", "billing:portal"}) || c.All {
 		t.Fatalf("ok = %+v %v", c, err)
 	}
-	if c, err := a.Authenticate(ctx, "sat_list"); err != nil || c.ID != "crm" || c.OrgID != "" {
+	if c.Type != "service_account" {
+		t.Fatalf("ok type = %q", c.Type)
+	}
+	if c, err := a.Authenticate(ctx, "user_ok"); err != nil || c.ID != "u_1" || c.Type != "user" || c.ClientID != "portal-app" {
+		t.Fatalf("user = %+v %v", c, err)
+	}
+	if c, err := a.Authenticate(ctx, "sat_list"); err != nil || c.ID != "crm" || c.OrgID != "" || c.ClientID != "crm" || c.Type != "service_account" {
 		t.Fatalf("list aud = %+v %v", c, err)
 	}
 	for _, tok := range []string{"sat_other", "sat_noaud", "sat_expired", "sat_dpop", "sat_nobody", "sat_off"} {
