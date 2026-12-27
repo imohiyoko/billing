@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/imohiyoko/billing"
+	"github.com/imohiyoko/imohiyoko-go/audit"
+	"github.com/imohiyoko/imohiyoko-go/usage"
 )
 
 // Options は Handler の設定。
@@ -22,6 +24,9 @@ type Options struct {
 	// APIKey も Authenticators も無ければ API を出さない。
 	Authenticators []Authenticator
 	Logger         *slog.Logger
+	// Usage は購入の入り口の API の呼び出しを数える（無ければ数えない）。呼び出し元・操作・接続元ごとのまとめになる。
+	// 操作の重要度は Sensitivity。
+	Usage *usage.Counter
 }
 
 // API ごとに要るスコープ。トークンで呼ぶときに確かめる（固定の鍵はすべて許す）。
@@ -36,6 +41,19 @@ type Caller struct {
 	OrgID  string   // 呼び出し元が属する Org。空でなければ、その Org の契約だけを扱える
 	Scopes []string // 許されたスコープ
 	All    bool     // すべての API とすべての Org を許す（固定の鍵）
+	// Type は呼び出し元の種類（audit.ActorUser か audit.ActorServiceAccount）。空ならサービスアカウント。
+	Type string
+	// ClientID はトークンの連携先（client_id）。呼び出しのまとめに使う。無ければ空。
+	ClientID string
+}
+
+// subject は呼び出しのまとめや監査で使う主体。
+func (c Caller) subject() audit.Subject {
+	t := c.Type
+	if t == "" {
+		t = audit.ActorServiceAccount
+	}
+	return audit.Subject{Actor: audit.Actor{Type: t, ID: c.ID}, OrgID: c.OrgID}
 }
 
 func (c Caller) allows(scope string) bool {
@@ -66,7 +84,7 @@ func (k staticKey) Authenticate(_ context.Context, token string) (Caller, error)
 	if subtle.ConstantTimeCompare([]byte(token), []byte(k)) != 1 {
 		return Caller{}, ErrUnauthenticated
 	}
-	return Caller{ID: "api-key", All: true}, nil
+	return Caller{ID: "api-key", All: true, Type: audit.ActorServiceAccount}, nil
 }
 
 // maxBody は Webhook の本文の上限。
@@ -124,7 +142,7 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 	}
 	auths = append(auths, opts.Authenticators...)
 	if len(auths) > 0 {
-		api := &api{svc: svc, providers: byName, auths: auths, logger: logger}
+		api := &api{svc: svc, providers: byName, auths: auths, logger: logger, usage: opts.Usage}
 		mux.HandleFunc("POST /v1/checkout", api.auth(ScopeCheckout, api.checkout))
 		mux.HandleFunc("POST /v1/portal", api.auth(ScopePortal, api.portal))
 	}
@@ -136,8 +154,10 @@ type api struct {
 	providers map[string]billing.Provider
 	auths     []Authenticator
 	logger    *slog.Logger
+	usage     *usage.Counter
 }
 
+// auth は呼び出し元を確かめてから next を呼ぶ。確かめた呼び出し元だけを数える（スコープが足りない 403 は失敗として数える）。
 func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, Caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -166,11 +186,18 @@ func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, C
 		case !found:
 			writeError(w, http.StatusUnauthorized, "unauthorized", "the token was not accepted")
 			return
-		case !caller.allows(scope):
-			writeError(w, http.StatusForbidden, "insufficient_scope", "the token needs scope "+scope)
-			return
 		}
-		next(w, r, caller)
+		var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !caller.allows(scope) {
+				writeError(w, http.StatusForbidden, "insufficient_scope", "the token needs scope "+scope)
+				return
+			}
+			next(w, r, caller)
+		})
+		if a.usage != nil {
+			h = a.usage.Middleware(h, usage.HTTPOptions{ClientID: func(*http.Request) string { return caller.ClientID }})
+		}
+		h.ServeHTTP(w, r.WithContext(audit.WithSubject(r.Context(), caller.subject())))
 	}
 }
 

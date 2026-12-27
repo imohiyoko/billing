@@ -72,18 +72,28 @@ func run(logger *slog.Logger) error {
 	if cfg.apiKey == "" && len(cfg.auths) == 0 {
 		logger.Warn("billing: neither BILLING_API_KEY nor BILLING_INTROSPECTION_URL is set; the checkout API is disabled")
 	}
-	opts := httpapi.Options{APIKey: cfg.apiKey, Authenticators: cfg.auths, Logger: logger}
+	u, err := startUsage(cfg.usage, logger)
+	if err != nil {
+		return err
+	}
+	defer u.stop()
+	opts := httpapi.Options{APIKey: cfg.apiKey, Authenticators: cfg.auths, Logger: logger, Usage: u.Counter()}
 	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, opts),
 		ReadHeaderTimeout: 10 * time.Second}
+	shutdown := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shut)
+		shutdown <- srv.Shutdown(shut)
 	}()
 	logger.Info("billing: listening", "addr", cfg.addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// 処理中の呼び出しが終わるのを待ってから、最後のまとめを出す（defer u.stop）
+	if err := <-shutdown; err != nil {
+		logger.Warn("billing: some requests did not finish before shutdown", "err", err)
 	}
 	return nil
 }
@@ -158,6 +168,7 @@ type config struct {
 	auths          []httpapi.Authenticator
 	listers        []billing.SubscriptionLister
 	reconcileEvery time.Duration
+	usage          usageConfig
 }
 
 func load(env func(string) string) (config, error) {
@@ -192,6 +203,11 @@ func load(env func(string) string) (config, error) {
 		}
 		c.auths = append(c.auths, a)
 	}
+	u, err := loadUsage(env)
+	if err != nil {
+		return c, err
+	}
+	c.usage = u
 	c.reconcileEvery = time.Hour
 	if v := env("BILLING_RECONCILE_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
