@@ -91,7 +91,10 @@ billing には持たない。
 | `BILLING_CATALOG` | 価格とプランの対応のファイル（[例](example.catalog.json)） |
 | `STRIPE_WEBHOOK_SECRET` | Stripe の Webhook の署名シークレット（`whsec_...`） |
 | `STRIPE_SECRET_KEY` | 決済画面と顧客ポータルを作るときの Stripe の API キー。権限を絞った制限付きキー（`rk_...`）を勧める |
-| `BILLING_API_KEY` | 購入の入り口の API の鍵。無ければ API を出さない |
+| `BILLING_API_KEY` | 購入の入り口の API の固定の鍵 |
+| `BILLING_INTROSPECTION_URL` | 購入の入り口の API をトークンで守るときの、イントロスペクション（RFC 7662）のエンドポイント |
+| `BILLING_INTROSPECTION_CLIENT_ID`、`BILLING_INTROSPECTION_CLIENT_SECRET` | イントロスペクションに使う連携先の認証情報 |
+| `BILLING_INTROSPECTION_AUDIENCE` | billing のリソースの URI。トークンの `aud` にこれが要る |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
 | `PAYJP_SECRET_KEY` | 突き合わせで定期課金の一覧を読むときの PAY.JP の API キー（無ければ突き合わせない） |
 | `BILLING_RECONCILE_INTERVAL` | 突き合わせの間隔（既定 `1h`、`0` で止める） |
@@ -105,8 +108,17 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
 ### 購入の入り口の API
 
-自分のアプリや営業側のシステムのサーバーから、`Authorization: Bearer <BILLING_API_KEY>` を付けて呼ぶ。
-ブラウザから直接は呼ばない。
+自分のアプリや営業側のシステムのサーバーから、`Authorization: Bearer <鍵かトークン>` を付けて呼ぶ。
+ブラウザから直接は呼ばない。`BILLING_API_KEY` も `BILLING_INTROSPECTION_URL` も無ければ API を出さない。
+
+- 固定の鍵（`BILLING_API_KEY`）: すべての API とすべての Org を扱える。iam などの認可サーバーが無い構成向け。
+- トークン（`BILLING_INTROSPECTION_URL`）: 認可サーバーのイントロスペクションで確かめる。`aud` に
+  `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`/v1/portal` は
+  `billing:portal`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
+  トークンは受けない。
+  iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`）、呼び出す側のサービスアカウントに
+  `resource` を付けてトークンを出させる。イントロスペクションには billing 用の機密の連携先を使い、リソースの
+  `introspection_clients` に載せる。
 
 ```http
 POST /v1/checkout
@@ -139,7 +151,8 @@ Webhook の取りこぼしや反映の失敗で生まれたずれを、`BILLING_
   `missing` としてログに出す（人が見る）。
 - 反映先との突き合わせ: 反映先が読めるとき（`iam`）、利用権を記録に合わせる操作を積む。付いていない・止まっていない・
   席の数が違う・終えていない利用権を直す。反映先への操作が待ちの契約は、送り終えれば合うので見ない。
-  billing の記録を正とするので、反映先で人が終えた利用権も付け直す。止めたいときは決済サービス側で契約を止める。
+  ただし、反映先で人が終えた利用権は付け直さず、未払い以外の理由で人が止めた利用権は再開しない（不正利用などで先に止めることが
+  あるため）。どちらも `held` としてログに出す。契約が続いているなら、決済サービス側で止めるかを人が決める。
 
 ## 決済サービスや反映先を足す
 

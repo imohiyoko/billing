@@ -5,6 +5,9 @@
 //
 // 利用権は source = subscription、source_ref = billing の契約 ID で付け、(source_ref, plan_id) で探す。
 // iam の付ける操作は冪等ではないので、付ける前に Org の利用権を一覧して、同じものがあれば付けない。
+//
+// 管理者が iam で手で終えた・止めた利用権は、billing から付け直したり再開したりしない（不正利用などで先に止めることがあるため）。
+// そのときの操作は、やり直さない失敗（ErrEndedOutside・ErrSuspendedOutside）としてログに残る。
 package iam
 
 import (
@@ -37,6 +40,7 @@ type entitlement struct {
 	SourceRef  string `json:"source_ref"`
 	PayerOrgID string `json:"payer_org_id"`
 	Status     string `json:"status"`
+	Reason     string `json:"suspend_reason"`
 }
 
 type apiError struct {
@@ -99,20 +103,24 @@ func (s *Sink) do(ctx context.Context, method, path string, in, out any) error {
 	return nil
 }
 
-// find は (source_ref, plan_id) の終えていない利用権を探す。
-func (s *Sink) find(ctx context.Context, op billing.Op) (*entitlement, error) {
+// find は (source_ref, plan_id) の終えていない利用権を探す。ended は、終えていないものが無く、終えたものがあるとき true。
+func (s *Sink) find(ctx context.Context, op billing.Op) (cur *entitlement, ended bool, err error) {
 	var list struct {
 		Entitlements []entitlement `json:"entitlements"`
 	}
 	if err := s.do(ctx, http.MethodGet, "/v1/admin/orgs/"+url.PathEscape(op.OrgID)+"/entitlements", nil, &list); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for i, e := range list.Entitlements {
-		if e.Source == "subscription" && e.SourceRef == op.SourceRef && e.PlanID == op.PlanID && e.Status != "ended" {
-			return &list.Entitlements[i], nil
+		if e.Source != "subscription" || e.SourceRef != op.SourceRef || e.PlanID != op.PlanID {
+			continue
 		}
+		if e.Status != "ended" {
+			return &list.Entitlements[i], false, nil
+		}
+		ended = true
 	}
-	return nil, nil
+	return nil, ended, nil
 }
 
 func (s *Sink) action(ctx context.Context, id, verb string, in any) error {
@@ -121,6 +129,12 @@ func (s *Sink) action(ctx context.Context, id, verb string, in any) error {
 
 // errNotYet は操作の相手の利用権がまだ無い（付ける操作が届いていない）。やり直せば直る。
 var errNotYet = errors.New("iam: entitlement not found yet")
+
+// ErrEndedOutside は、billing が終えていない利用権が iam で終えてある（管理者が手で終えたなど）。billing は付け直さない。
+var ErrEndedOutside = errors.New("iam: entitlement was ended outside billing")
+
+// ErrSuspendedOutside は、利用権が未払い以外の理由（管理者が手で止めたなど）で止めてある。billing は再開しない。
+var ErrSuspendedOutside = errors.New("iam: entitlement was suspended outside billing")
 
 // Apply は billing.Sink を満たす。
 func (s *Sink) Apply(ctx context.Context, op billing.Op) error {
@@ -141,7 +155,7 @@ func (s *Sink) Apply(ctx context.Context, op billing.Op) error {
 }
 
 func (s *Sink) apply(ctx context.Context, op billing.Op) error {
-	cur, err := s.find(ctx, op)
+	cur, ended, err := s.find(ctx, op)
 	if err != nil {
 		return err
 	}
@@ -166,6 +180,9 @@ func (s *Sink) apply(ctx context.Context, op billing.Op) error {
 		}
 		return s.action(ctx, cur.ID, "end", nil)
 	}
+	if cur == nil && ended {
+		return billing.Permanent(fmt.Errorf("%w: %s %s", ErrEndedOutside, op.SourceRef, op.PlanID))
+	}
 	if cur == nil {
 		return errNotYet
 	}
@@ -178,6 +195,9 @@ func (s *Sink) apply(ctx context.Context, op billing.Op) error {
 	case billing.OpResume:
 		if cur.Status == "active" {
 			return nil
+		}
+		if cur.Reason != billing.ReasonUnpaid {
+			return billing.Permanent(fmt.Errorf("%w: %s %s (reason %q)", ErrSuspendedOutside, op.SourceRef, op.PlanID, cur.Reason))
 		}
 		return s.action(ctx, cur.ID, "resume", nil)
 	case billing.OpSetSeats:
@@ -213,7 +233,8 @@ func (s *Sink) Entitlements(ctx context.Context, orgID string) ([]billing.SinkEn
 		default:
 			return nil, fmt.Errorf("iam: entitlement %s has unknown status %q", e.ID, e.Status)
 		}
-		out = append(out, billing.SinkEntitlement{SourceRef: e.SourceRef, PlanID: e.PlanID, Seats: e.Seats, Status: st})
+		out = append(out, billing.SinkEntitlement{SourceRef: e.SourceRef, PlanID: e.PlanID, Seats: e.Seats, Status: st,
+			SuspendReason: e.Reason})
 	}
 	return out, nil
 }

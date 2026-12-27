@@ -27,6 +27,8 @@ type SinkEntitlement struct {
 	PlanID    string
 	Seats     int
 	Status    Status // StatusActive、StatusSuspended、StatusEnded
+	// SuspendReason は止めた理由。billing が止めたものは ReasonUnpaid。それ以外は人が止めたものとして再開しない
+	SuspendReason string
 }
 
 // SinkReader は利用権を読める反映先。
@@ -40,6 +42,7 @@ type ReconcileReport struct {
 	Checked int      // 見た契約の数
 	Fixed   int      // 直した（直す操作を積んだ）契約の数
 	Missing []string // billing では使える状態なのに、決済サービスの一覧に無かった契約（人が見る）
+	Held    []string // 反映先で人が終えた・止めた利用権なので、直さなかった契約（人が見る）
 	Errors  []string // 見られなかった契約と理由
 }
 
@@ -135,6 +138,7 @@ func sameTime(a, b *time.Time) bool {
 
 // ReconcileSink は反映先 r の利用権を billing の記録に合わせる。違うものには直す操作を積み、Dispatch が送る。
 // 反映先への操作が待ちになっている契約は、送り終えれば合うはずなので見ない。
+// 反映先で人が終えた・止めた利用権は直さず、Held で返す。
 func (s *Service) ReconcileSink(ctx context.Context, r SinkReader) (ReconcileReport, error) {
 	var rep ReconcileReport
 	cache := map[string][]SinkEntitlement{}
@@ -152,7 +156,7 @@ func (s *Service) ReconcileSink(ctx context.Context, r SinkReader) (ReconcileRep
 				continue
 			}
 			rep.Checked++
-			fixed, err := s.reconcileSub(ctx, r, sub, cache)
+			fixed, err := s.reconcileSub(ctx, r, sub, cache, &rep)
 			if err != nil {
 				rep.fail(sub.ID, err)
 			} else if fixed {
@@ -164,7 +168,7 @@ func (s *Service) ReconcileSink(ctx context.Context, r SinkReader) (ReconcileRep
 	return rep, nil
 }
 
-func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscription, cache map[string][]SinkEntitlement) (bool, error) {
+func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscription, cache map[string][]SinkEntitlement, rep *ReconcileReport) (bool, error) {
 	pending, err := s.Store.HasPending(ctx, rec.ID, "")
 	if err != nil || pending {
 		return false, err
@@ -177,7 +181,10 @@ func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscripti
 		}
 		cache[rec.OrgID] = ents
 	}
-	ops := repairOps(rec, ents)
+	ops, held := repairOps(rec, ents)
+	if held {
+		rep.Held = append(rep.Held, rec.ID)
+	}
 	if len(ops) == 0 {
 		return false, nil
 	}
@@ -204,14 +211,22 @@ func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscripti
 }
 
 // repairOps は反映先の利用権 ents を記録 rec に合わせる操作を返す。
-func repairOps(rec Subscription, ents []SinkEntitlement) []Op {
+// 人が終えた（billing が終えていないのに終わっている）利用権を付け直す操作と、人が止めた（未払い以外の理由の）利用権を
+// 再開する操作は出さず、held = true を返す。
+func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 	op := func(kind OpKind, planID string) Op {
 		return Op{SourceRef: rec.ID, Kind: kind, OrgID: rec.OrgID, PayerOrgID: rec.PayerOrgID, PlanID: planID, Seats: rec.Seats}
 	}
-	var ops []Op
 	var cur *SinkEntitlement
+	endedHere := false
 	for i, e := range ents {
-		if e.SourceRef != rec.ID || e.Status == StatusEnded {
+		if e.SourceRef != rec.ID {
+			continue
+		}
+		if e.Status == StatusEnded {
+			if e.PlanID == rec.PlanID {
+				endedHere = true
+			}
 			continue
 		}
 		if e.PlanID == rec.PlanID && rec.Status != StatusEnded {
@@ -224,12 +239,15 @@ func repairOps(rec Subscription, ents []SinkEntitlement) []Op {
 	switch rec.Status {
 	case StatusActive, StatusSuspended:
 		if cur == nil {
+			if endedHere {
+				return ops, true // 人が終えた
+			}
 			// 付けてから終える順にするため、古いものを終える操作より前に置く
 			fix := []Op{op(OpGrant, rec.PlanID)}
 			if rec.Status == StatusSuspended {
 				fix = append(fix, Op{SourceRef: rec.ID, Kind: OpSuspend, OrgID: rec.OrgID, PlanID: rec.PlanID, Reason: ReasonUnpaid})
 			}
-			return append(fix, ops...)
+			return append(fix, ops...), false
 		}
 		if rec.Seats > 0 && cur.Seats != rec.Seats {
 			ops = append(ops, op(OpSetSeats, rec.PlanID))
@@ -238,8 +256,11 @@ func repairOps(rec Subscription, ents []SinkEntitlement) []Op {
 		case rec.Status == StatusSuspended && cur.Status == StatusActive:
 			ops = append(ops, Op{SourceRef: rec.ID, Kind: OpSuspend, OrgID: rec.OrgID, PlanID: rec.PlanID, Reason: ReasonUnpaid})
 		case rec.Status == StatusActive && cur.Status == StatusSuspended:
+			if cur.SuspendReason != ReasonUnpaid {
+				return ops, true // 人が止めた
+			}
 			ops = append(ops, op(OpResume, rec.PlanID))
 		}
 	}
-	return ops
+	return ops, false
 }

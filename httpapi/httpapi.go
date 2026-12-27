@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,57 @@ import (
 
 // Options は Handler の設定。
 type Options struct {
-	// APIKey は購入の入り口の API（/v1/...）の鍵。Authorization: Bearer で受け取る。空なら API を出さない。
+	// APIKey は購入の入り口の API（/v1/...）の固定の鍵。Authorization: Bearer で受け取り、すべての API を許す。
 	APIKey string
-	Logger *slog.Logger
+	// Authenticators は固定の鍵のほかに Bearer のトークンを確かめるもの（iam のイントロスペクションなど）。順に試す。
+	// APIKey も Authenticators も無ければ API を出さない。
+	Authenticators []Authenticator
+	Logger         *slog.Logger
+}
+
+// API ごとに要るスコープ。トークンで呼ぶときに確かめる（固定の鍵はすべて許す）。
+const (
+	ScopeCheckout = "billing:checkout"
+	ScopePortal   = "billing:portal"
+)
+
+// Caller は API の呼び出し元。
+type Caller struct {
+	ID     string   // サービスアカウントや連携先の ID（ログに出す）
+	OrgID  string   // 呼び出し元が属する Org。空でなければ、その Org の契約だけを扱える
+	Scopes []string // 許されたスコープ
+	All    bool     // すべての API とすべての Org を許す（固定の鍵）
+}
+
+func (c Caller) allows(scope string) bool {
+	if c.All {
+		return true
+	}
+	for _, s := range c.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// Authenticator は Bearer のトークンから呼び出し元を確かめる。
+// トークンが受け付けられないときは ErrUnauthenticated を包んで返す。それ以外の失敗（認可サーバーの不調など）は 503 になる。
+type Authenticator interface {
+	Authenticate(ctx context.Context, token string) (Caller, error)
+}
+
+// ErrUnauthenticated はトークンが受け付けられない。
+var ErrUnauthenticated = errors.New("httpapi: unauthenticated")
+
+// staticKey は固定の鍵の Authenticator。
+type staticKey string
+
+func (k staticKey) Authenticate(_ context.Context, token string) (Caller, error) {
+	if subtle.ConstantTimeCompare([]byte(token), []byte(k)) != 1 {
+		return Caller{}, ErrUnauthenticated
+	}
+	return Caller{ID: "api-key", All: true}, nil
 }
 
 // maxBody は Webhook の本文の上限。
@@ -69,10 +118,15 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	var auths []Authenticator
 	if opts.APIKey != "" {
-		api := &api{svc: svc, providers: byName, key: opts.APIKey, logger: logger}
-		mux.HandleFunc("POST /v1/checkout", api.auth(api.checkout))
-		mux.HandleFunc("POST /v1/portal", api.auth(api.portal))
+		auths = append(auths, staticKey(opts.APIKey))
+	}
+	auths = append(auths, opts.Authenticators...)
+	if len(auths) > 0 {
+		api := &api{svc: svc, providers: byName, auths: auths, logger: logger}
+		mux.HandleFunc("POST /v1/checkout", api.auth(ScopeCheckout, api.checkout))
+		mux.HandleFunc("POST /v1/portal", api.auth(ScopePortal, api.portal))
 	}
 	return mux
 }
@@ -80,19 +134,58 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 type api struct {
 	svc       *billing.Service
 	providers map[string]billing.Provider
-	key       string
+	auths     []Authenticator
 	logger    *slog.Logger
 }
 
-func (a *api) auth(next http.HandlerFunc) http.HandlerFunc {
+func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, Caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(a.key)) != 1 {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or wrong API key")
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
 			return
 		}
-		next(w, r)
+		var caller Caller
+		var lastErr error
+		found := false
+		for _, au := range a.auths {
+			c, err := au.Authenticate(r.Context(), token)
+			if err == nil {
+				caller, found = c, true
+				break
+			}
+			if !errors.Is(err, ErrUnauthenticated) {
+				lastErr = err
+			}
+		}
+		switch {
+		case !found && lastErr != nil:
+			a.logger.Error("billing: could not authenticate the caller", "err", lastErr)
+			writeError(w, http.StatusServiceUnavailable, "auth_unavailable", "could not verify the token")
+			return
+		case !found:
+			writeError(w, http.StatusUnauthorized, "unauthorized", "the token was not accepted")
+			return
+		case !caller.allows(scope):
+			writeError(w, http.StatusForbidden, "insufficient_scope", "the token needs scope "+scope)
+			return
+		}
+		next(w, r, caller)
 	}
+}
+
+// forOrg は呼び出し元が Org の契約を扱えるかを確かめる。Org に属する呼び出し元は自分の Org だけを扱える。
+func forOrg(w http.ResponseWriter, c Caller, orgIDs ...string) bool {
+	if c.All || c.OrgID == "" {
+		return true
+	}
+	for _, id := range orgIDs {
+		if id != "" && id != c.OrgID {
+			writeError(w, http.StatusForbidden, "forbidden_org", "the caller can only act for its own org")
+			return false
+		}
+	}
+	return true
 }
 
 type refJSON struct {
@@ -119,7 +212,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func (a *api) checkout(w http.ResponseWriter, r *http.Request) {
+func (a *api) checkout(w http.ResponseWriter, r *http.Request, c Caller) {
 	var in struct {
 		Provider         string    `json:"provider"`
 		PlanID           string    `json:"plan_id"`
@@ -131,9 +224,10 @@ func (a *api) checkout(w http.ResponseWriter, r *http.Request) {
 		CustomerRefs     []refJSON `json:"customer_refs"`
 		SubscriptionRefs []refJSON `json:"subscription_refs"`
 	}
-	if !decode(w, r, &in) {
+	if !decode(w, r, &in) || !forOrg(w, c, in.OrgID, in.PayerOrgID) {
 		return
 	}
+	a.logger.Info("billing: checkout", "caller", c.ID, "org_id", in.OrgID, "plan_id", in.PlanID)
 	u, err := a.svc.Checkout(r.Context(), a.providers, billing.CheckoutRequest{
 		Provider: in.Provider, PlanID: in.PlanID, Quantity: in.Quantity, OrgID: in.OrgID, PayerOrgID: in.PayerOrgID,
 		SuccessURL: in.SuccessURL, CancelURL: in.CancelURL,
@@ -142,15 +236,16 @@ func (a *api) checkout(w http.ResponseWriter, r *http.Request) {
 	a.reply(w, u, err)
 }
 
-func (a *api) portal(w http.ResponseWriter, r *http.Request) {
+func (a *api) portal(w http.ResponseWriter, r *http.Request, c Caller) {
 	var in struct {
 		Provider  string `json:"provider"`
 		OrgID     string `json:"org_id"`
 		ReturnURL string `json:"return_url"`
 	}
-	if !decode(w, r, &in) {
+	if !decode(w, r, &in) || !forOrg(w, c, in.OrgID) {
 		return
 	}
+	a.logger.Info("billing: portal", "caller", c.ID, "org_id", in.OrgID)
 	u, err := a.svc.Portal(r.Context(), a.providers, in.Provider, in.OrgID, in.ReturnURL)
 	a.reply(w, u, err)
 }
