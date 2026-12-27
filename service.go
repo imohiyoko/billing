@@ -184,6 +184,12 @@ func plan(sub Subscription, snap Snapshot, t terms) (Subscription, []Op, error) 
 		return Op{SourceRef: sub.ID, Kind: kind, OrgID: sub.OrgID, PayerOrgID: sub.PayerOrgID,
 			PlanID: planID, Seats: t.Seats, MachineSeats: t.MachineSeats}
 	}
+	// 一時停止は購入の取り消しではないので、そのときの数をそのまま載せる（Webhook と営業側に伝わる）
+	suspend := func() Op {
+		o := op(OpSuspend, planID)
+		o.Reason = ReasonUnpaid
+		return o
+	}
 	want := StatusNone
 	switch snap.State {
 	case SubActive, SubCanceling:
@@ -220,14 +226,14 @@ func plan(sub Subscription, snap Snapshot, t terms) (Subscription, []Op, error) 
 		}
 		ops = append(ops, op(OpGrant, planID))
 		if want == StatusSuspended {
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		}
 
 	case planID != sub.PlanID:
 		// プランを替えるときは、新しい利用権を付けてから古い方を終える（使えない時間を作らない）
 		ops = append(ops, op(OpGrant, planID), op(OpEnd, sub.PlanID))
 		if want == StatusSuspended {
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		}
 
 	default:
@@ -237,7 +243,7 @@ func plan(sub Subscription, snap Snapshot, t terms) (Subscription, []Op, error) 
 		}
 		switch {
 		case want == StatusSuspended && sub.Status == StatusActive:
-			ops = append(ops, Op{SourceRef: sub.ID, Kind: OpSuspend, OrgID: sub.OrgID, PlanID: planID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		case want == StatusActive && sub.Status == StatusSuspended:
 			ops = append(ops, op(OpResume, planID))
 		}
@@ -264,7 +270,7 @@ func (s *Service) Tick(ctx context.Context) error {
 				return cur, nil, nil
 			}
 			ops := []Op{{Key: eventID, SourceRef: cur.ID, Kind: OpEnd, OrgID: cur.OrgID, PayerOrgID: cur.PayerOrgID,
-				PlanID: cur.PlanID, CreatedAt: now}}
+				PlanID: cur.PlanID, Seats: cur.Seats, MachineSeats: cur.MachineSeats, CreatedAt: now}}
 			if s.CRM != nil {
 				crm := crmOps(ops)
 				for i := range crm {

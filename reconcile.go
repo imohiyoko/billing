@@ -220,6 +220,11 @@ func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 		return Op{SourceRef: rec.ID, Kind: kind, OrgID: rec.OrgID, PayerOrgID: rec.PayerOrgID, PlanID: planID, Seats: rec.Seats,
 			MachineSeats: rec.MachineSeats}
 	}
+	suspend := func() Op {
+		o := op(OpSuspend, rec.PlanID)
+		o.Reason = ReasonUnpaid
+		return o
+	}
 	var cur *SinkEntitlement
 	endedHere := false
 	for i, e := range ents {
@@ -248,7 +253,7 @@ func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 			// 付けてから終える順にするため、古いものを終える操作より前に置く
 			fix := []Op{op(OpGrant, rec.PlanID)}
 			if rec.Status == StatusSuspended {
-				fix = append(fix, Op{SourceRef: rec.ID, Kind: OpSuspend, OrgID: rec.OrgID, PlanID: rec.PlanID, Reason: ReasonUnpaid})
+				fix = append(fix, suspend())
 			}
 			return append(fix, ops...), false
 		}
@@ -257,7 +262,7 @@ func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 		}
 		switch {
 		case rec.Status == StatusSuspended && cur.Status == StatusActive:
-			ops = append(ops, Op{SourceRef: rec.ID, Kind: OpSuspend, OrgID: rec.OrgID, PlanID: rec.PlanID, Reason: ReasonUnpaid})
+			ops = append(ops, suspend())
 		case rec.Status == StatusActive && cur.Status == StatusSuspended:
 			if cur.SuspendReason != ReasonUnpaid {
 				return ops, true // 人が止めた

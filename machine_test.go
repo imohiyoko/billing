@@ -229,3 +229,32 @@ func TestCheckoutMachineSeats(t *testing.T) {
 		t.Fatalf("negative: err = %v", err)
 	}
 }
+
+// 一時停止と期限での終了の操作にも、そのときの数を載せる（Webhook と営業側に伝わる）。
+func TestSuspendCarriesMachineSeats(t *testing.T) {
+	e := machineEnv(t)
+	if err := e.apply(e.snap(billing.Item{PriceID: "price_pro", Quantity: 5}, billing.Item{PriceID: "price_pro_sa", Quantity: 2})); err != nil {
+		t.Fatal(err)
+	}
+	e.sink.ops = nil
+	s := e.snap(billing.Item{PriceID: "price_pro", Quantity: 5}, billing.Item{PriceID: "price_pro_sa", Quantity: 2})
+	s.State = billing.SubUnpaid
+	if err := e.apply(s); err != nil {
+		t.Fatal(err)
+	}
+	e.wantSeats(5, 2)
+	e.want("suspend:pro")
+	c := e.snap(billing.Item{PriceID: "price_pro", Quantity: 5}, billing.Item{PriceID: "price_pro_sa", Quantity: 2})
+	c.State, c.PeriodEnd = billing.SubCanceling, e.now.Add(time.Hour)
+	if err := e.apply(c); err != nil {
+		t.Fatal(err)
+	}
+	e.sink.ops = nil
+	e.now = e.now.Add(2 * time.Hour)
+	if err := e.svc.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.dispatch()
+	e.wantSeats(5, 2)
+	e.want("end:pro")
+}
