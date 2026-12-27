@@ -1,22 +1,92 @@
 # billing
 
-決済と請求を扱うリポジトリ。
+決済サービスの契約の状態を受け取り、利用権の反映先に送るサーバー。決済サービスも反映先も固定せず、設定で選ぶ。
+
+- 決済サービス: Stripe、PAY.JP
+- 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
+
+> まだ作り始めたところで、本番では使えない。記録はメモリにしか持たず、再起動すると消える（PostgreSQL のアダプタはこれから）。
 
 ## 役割
 
 - **決済**: 決済サービスとの連携（支払いの受け付け、結果の受け取り）
-- **請求書**: 請求書の発行と管理
-- **返金**: 返金の受け付けと処理
-- **税**: 税額の計算と記録
+- **請求書・返金・税**: 決済サービスにできることは任せ、できないことは billing が補う（これから）
 
-支払いの結果は、iam の利用権の管理 API を通して利用権に反映する。
+支払いの結果は、反映先を通して利用権に反映する。
 
-## iam との境界
+## しくみ
 
-- 利用権とシートの判定は iam（`entitlements/`）が持つ。billing は判定をしない。
-- billing から iam へは、公開されている利用権の管理 API だけを使う。IAM の内部（DB、内部パッケージ、イベントの中身など）には依存しない。
-- 決済サービスの秘密鍵などは billing の側だけに置き、iam には渡さない。
+```
+決済サービス ──Webhook──▶ Provider（provider/）──Snapshot──▶ Service ──Op──▶ outbox ──▶ Sink（sink/）──▶ 反映先
+```
 
-## まだ決めていないこと
+1. **Provider** が Webhook の真正性を確かめ、契約の状態をスナップショット（`billing.Snapshot`）に揃える。
+   差分ではなく状態を渡すので、イベントが前後しても古いものを捨てるだけで済む。
+2. **Service** がスナップショットと今の記録を比べ、反映先に送る操作（付ける・一時停止・戻す・シート数・終える）を
+   決め、契約の記録と一緒に 1 つのトランザクションで待ち行列（outbox）に積む。
+3. **Dispatch** が待ち行列を順に **Sink** に送る。同じ契約の操作は順番を守り、失敗したら間隔を空けて送り直す。
+   やり直しても直らない失敗（シートが足りない、設定の誤り）は外して記録する。
 
-中身の設計と実装、決済サービスの選定はこれから決める。
+| 決済サービスの状態 | 反映先への操作 |
+| --- | --- |
+| 始まった | 付ける（`grant`） |
+| シート数が変わった | シート数を変える（`set_seats`） |
+| 再試行も尽きて未払い | 一時停止（`suspend`、理由 `unpaid`） |
+| 支払いが入った | 戻す（`resume`） |
+| プランが変わった | 新しいプランで付けてから、古い方を終える |
+| 解約した・終わった | 終える（`end`）。期間の終わりまで使える解約は、その時刻に終える |
+
+### 決済サービスごとの注意
+
+- **Stripe**: 契約の品目は 1 つだけ。再試行が尽きたときの扱いは、Stripe の設定で「未払い（unpaid）にする」を選ぶ
+  （「解約する」だと一時停止を飛ばしてすぐ終わる）。購入の入り口で、契約のメタデータに `org_id`（と必要なら
+  `payer_org_id`）を書く。
+- **PAY.JP**: 定期課金（API v1）に数量が無いので、シート数は契約のメタデータ `seats` から読む。
+  Webhook には署名が無く、アカウントごとのトークン（`X-Payjp-Webhook-Token`）で確かめる。
+
+### 反映先
+
+- **iam**（`BILLING_SINK=iam`）: `/v1/admin/entitlements` の下だけを使い、iam の内部には依存しない。
+  利用権は `source=subscription`、`source_ref=<決済サービス>:<契約 ID>` で付ける。API キーは権限
+  `entitlements:manage` だけを持つサービスアカウントのものにする。
+- **webhook**（`BILLING_SINK=webhook`）: 操作を JSON で利用者の URL に POST する。本文と署名の形は
+  [`sink/webhook`](sink/webhook/webhook.go) の先頭に書いてある。受け取る側は `id` で重複を捨てる。
+- **none**（`BILLING_SINK=none`）: どこにも送らない。
+
+## 設定
+
+環境変数で渡す。決済サービスは、シークレットを設定したものだけが有効になる（両方でもよい）。
+
+| 名前 | 内容 |
+| --- | --- |
+| `BILLING_ADDR` | 待ち受けるアドレス（既定 `:8080`） |
+| `BILLING_CATALOG` | 価格とプランの対応のファイル（[例](example.catalog.json)） |
+| `STRIPE_WEBHOOK_SECRET` | Stripe の Webhook の署名シークレット（`whsec_...`） |
+| `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
+| `BILLING_SINK` | `iam`、`webhook`、`none` |
+| `IAM_BASE_URL`、`IAM_API_KEY` | `BILLING_SINK=iam` のとき |
+| `SINK_WEBHOOK_URL`、`SINK_WEBHOOK_SECRET` | `BILLING_SINK=webhook` のとき |
+
+Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
+
+```sh
+go run ./cmd/billing
+```
+
+## 決済サービスや反映先を足す
+
+- 決済サービス: `billing.Provider`（`ParseWebhook` と `Capabilities`）を実装して `provider/<名前>` に置き、
+  `cmd/billing` で設定から選べるようにする。
+- 反映先: `billing.Sink`（`Apply`）を実装して `sink/<名前>` に置く。同じ操作を何度受けても結果が同じになるようにし、
+  やり直しても直らない失敗は `billing.Permanent` で包んで返す。
+
+## これから
+
+- PostgreSQL のストア
+- 購入の入り口（決済画面と顧客ポータルのリンクを作る API）
+- 決済サービスと反映先の突き合わせ
+- 決済サービスにできないことの補い（請求書など）
+
+## ライセンス
+
+[Apache License 2.0](LICENSE)

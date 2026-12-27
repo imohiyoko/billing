@@ -1,0 +1,147 @@
+// Package billing は決済サービスの契約の状態を受け取り、利用権の反映先（シンク）に送る操作に変える。
+//
+// 本体は決済サービスも反映先も知らない。決済サービスの違いは Provider の実装（provider/ の下）が、
+// 反映先の違いは Sink の実装（sink/ の下）が受け持つ。本体が扱うのは、決済サービスから見た契約の
+// スナップショット（Snapshot）と、反映先へ送る操作（Op）だけ。
+package billing
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+)
+
+// SubState は決済サービスから見た契約の状態を、本体の言葉に揃えたもの。
+type SubState string
+
+const (
+	// SubPending は支払いがまだ確定していない（始まっていない）。利用権は付けない。
+	SubPending SubState = "pending"
+	// SubActive は使える。支払いの再試行中（猶予）もここに入れる。
+	SubActive SubState = "active"
+	// SubUnpaid は再試行も尽きて未払い。利用権を一時停止する。
+	SubUnpaid SubState = "unpaid"
+	// SubCanceling は解約済みで、PeriodEnd までは使える。PeriodEnd に利用権を終える。
+	SubCanceling SubState = "canceling"
+	// SubEnded は終わった。利用権を終える。
+	SubEnded SubState = "ended"
+)
+
+// Snapshot は、決済サービスのイベント 1 件から読み取った、ある時点の契約の状態。
+// 差分ではなく状態を受け取るので、イベントの順番が入れ替わっても古いものを捨てるだけで済む。
+type Snapshot struct {
+	Provider       string // 決済サービスの名前（"stripe" など）
+	EventID        string // 決済サービスのイベント ID。重複の判定に使う
+	OccurredAt     time.Time
+	SubscriptionID string // 決済サービスの契約 ID
+	CustomerID     string // 決済サービスの顧客 ID
+	PriceID        string // 決済サービスの価格・プランの ID。Catalog でプランに変える
+	Quantity       int    // シート数。シート制でなければ 0
+	State          SubState
+	PeriodEnd      time.Time         // 今の期間の終わり（分からなければゼロ値）
+	Metadata       map[string]string // 契約に付けた値。org_id と payer_org_id を読む
+}
+
+// 契約のメタデータのキー。購入の入り口で決済サービスの契約に書いておく。
+const (
+	MetaOrgID      = "org_id"       // 利用権を付ける相手（Org や顧客の ID）
+	MetaPayerOrgID = "payer_org_id" // 負担する相手（省略すると org_id）
+)
+
+// Capabilities は決済サービスが自分でできること。本体が補う範囲を決めるのに使う。
+type Capabilities struct {
+	Quantity  bool // 契約に数量（シート数）を持てる
+	Proration bool // 途中の変更を日割りできる
+	Retry     bool // 支払いの失敗を自動で再試行する
+	Invoices  bool // 請求書を出せる
+	Tax       bool // 税を計算できる
+}
+
+// Provider は決済サービスのアダプタ。
+type Provider interface {
+	Name() string
+	Capabilities() Capabilities
+	// ParseWebhook は Webhook の真正性を確かめ、契約のスナップショットに変える。
+	// 契約に関係しないイベントは空で返す。真正でなければ ErrUnauthenticated を包んで返す。
+	ParseWebhook(h http.Header, body []byte) ([]Snapshot, error)
+}
+
+// ErrUnauthenticated は Webhook の署名やトークンが合わない。
+var ErrUnauthenticated = errors.New("billing: webhook is not authentic")
+
+// OpKind は反映先への操作の種類。
+type OpKind string
+
+const (
+	OpGrant    OpKind = "grant"
+	OpSuspend  OpKind = "suspend"
+	OpResume   OpKind = "resume"
+	OpSetSeats OpKind = "set_seats"
+	OpEnd      OpKind = "end"
+)
+
+// 一時停止の理由。
+const ReasonUnpaid = "unpaid"
+
+// Op は反映先へ送る操作。利用権は (SourceRef, PlanID) で特定する。反映先の ID は持たない。
+type Op struct {
+	Seq        int64  // 積んだ順。同じ契約の操作はこの順に送る
+	Key        string // 冪等にするためのキー（イベント ID と並び順）
+	SourceRef  string // billing の契約 ID（Subscription.ID）
+	Kind       OpKind
+	OrgID      string
+	PayerOrgID string
+	PlanID     string
+	Seats      int
+	Reason     string    // suspend のとき
+	CreatedAt  time.Time // 積んだ時刻
+}
+
+// Sink は利用権の反映先。Apply は同じ Op を何度受けても結果が同じになるようにする。
+// やり直しても直らない失敗（設定の誤り、人の判断が要るもの）は Permanent で包んで返す。
+type Sink interface {
+	Apply(ctx context.Context, op Op) error
+}
+
+// PermanentError はやり直しても直らない失敗。その操作は再送せず、人が見る。
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string { return "permanent: " + e.Err.Error() }
+func (e *PermanentError) Unwrap() error { return e.Err }
+
+// Permanent は err をやり直さない失敗として包む。
+func Permanent(err error) error { return &PermanentError{Err: err} }
+
+// Status は billing が反映先に伝えた利用権の状態。
+type Status string
+
+const (
+	StatusNone      Status = ""
+	StatusActive    Status = "active"
+	StatusSuspended Status = "suspended"
+	StatusEnded     Status = "ended"
+)
+
+// Subscription は billing の契約の記録。反映先に今どう伝えてあるかを持つ。
+type Subscription struct {
+	ID          string // Provider + ":" + ProviderID
+	Provider    string
+	ProviderID  string
+	CustomerID  string
+	OrgID       string
+	PayerOrgID  string
+	PlanID      string
+	Seats       int
+	Status      Status
+	EndsAt      *time.Time // 解約済みで、この時刻に終える
+	LastEventAt time.Time  // 反映した最新のスナップショットの時刻
+}
+
+// SubscriptionID は決済サービスの契約 ID から billing の契約 ID を作る。
+func SubscriptionID(provider, providerID string) string { return provider + ":" + providerID }
+
+// NopSink はどこにも反映しないシンク。支払いの記録だけを持ちたいときに使う。
+type NopSink struct{}
+
+func (NopSink) Apply(context.Context, Op) error { return nil }

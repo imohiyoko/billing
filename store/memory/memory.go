@@ -1,0 +1,169 @@
+// Package memory はメモリの中だけに持つ billing.Store。テストと試用のためのもので、再起動すると消える。
+package memory
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/imohiyoko/billing"
+)
+
+type entry struct {
+	op       billing.Op
+	attempts int
+	next     time.Time
+	cause    string
+}
+
+// Store は billing.Store を満たす。
+type Store struct {
+	Now func() time.Time
+
+	mu    sync.Mutex
+	seen  map[string]bool
+	subs  map[string]billing.Subscription
+	queue []*entry
+	dead  []*entry
+	seq   int64
+}
+
+// New は空の Store を返す。
+func New() *Store {
+	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}}
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Store) Update(_ context.Context, eventID, subID string,
+	fn func(billing.Subscription, bool) (billing.Subscription, []billing.Op, error)) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen[eventID] {
+		return true, nil
+	}
+	cur, found := s.subs[subID]
+	next, ops, err := fn(cur, found)
+	if err != nil {
+		return false, err
+	}
+	s.seen[eventID] = true
+	s.subs[subID] = next
+	for _, op := range ops {
+		s.seq++
+		op.Seq = s.seq
+		s.queue = append(s.queue, &entry{op: op})
+	}
+	return false, nil
+}
+
+func (s *Store) Subscription(_ context.Context, subID string) (billing.Subscription, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subs[subID]
+	return sub, ok, nil
+}
+
+func (s *Store) EndingBy(_ context.Context, t time.Time) ([]billing.Subscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []billing.Subscription
+	for _, sub := range s.subs {
+		if sub.EndsAt != nil && !sub.EndsAt.After(t) && sub.Status != billing.StatusEnded {
+			out = append(out, sub)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *Store) Pending(_ context.Context, limit int) ([]billing.Op, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var out []billing.Op
+	held := map[string]bool{}
+	for _, e := range s.queue {
+		if len(out) >= limit {
+			break
+		}
+		// 同じ契約の前の操作が待ちなら、後ろの操作も出さない（順番を守る）
+		if held[e.op.SourceRef] {
+			continue
+		}
+		if e.next.After(now) {
+			held[e.op.SourceRef] = true
+			continue
+		}
+		out = append(out, e.op)
+	}
+	return out, nil
+}
+
+func (s *Store) find(seq int64) int {
+	for i, e := range s.queue {
+		if e.op.Seq == seq {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *Store) Done(_ context.Context, seq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.find(seq); i >= 0 {
+		s.queue = append(s.queue[:i], s.queue[i+1:]...)
+	}
+	return nil
+}
+
+func (s *Store) Retry(_ context.Context, seq int64, cause string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.find(seq); i >= 0 {
+		e := s.queue[i]
+		e.attempts++
+		e.cause = cause
+		e.next = s.now().Add(Backoff(e.attempts))
+	}
+	return nil
+}
+
+func (s *Store) Dead(_ context.Context, seq int64, cause string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.find(seq); i >= 0 {
+		e := s.queue[i]
+		e.cause = cause
+		s.dead = append(s.dead, e)
+		s.queue = append(s.queue[:i], s.queue[i+1:]...)
+	}
+	return nil
+}
+
+// DeadOps は送り直さないことにした操作を返す（確認用）。
+func (s *Store) DeadOps() []billing.Op {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]billing.Op, len(s.dead))
+	for i, e := range s.dead {
+		out[i] = e.op
+	}
+	return out
+}
+
+// Backoff は n 回目の失敗の後に待つ長さ。2 秒から倍々にし、10 分で止める。
+func Backoff(n int) time.Duration {
+	d := 2 * time.Second
+	for i := 1; i < n && d < 10*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 10*time.Minute)
+}

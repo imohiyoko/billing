@@ -1,0 +1,34 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestLoad(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	base := map[string]string{"BILLING_CATALOG": "c.json", "STRIPE_WEBHOOK_SECRET": "whsec", "BILLING_SINK": "none"}
+
+	c, err := load(env(base))
+	if err != nil || c.addr != ":8080" || len(c.providers) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for name, change := range map[string][2]string{
+		"no catalog":       {"BILLING_CATALOG", ""},
+		"no provider":      {"STRIPE_WEBHOOK_SECRET", ""},
+		"bad sink":         {"BILLING_SINK", "nope"},
+		"iam without key":  {"BILLING_SINK", "iam"},
+		"webhook no setup": {"BILLING_SINK", "webhook"},
+	} {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		m[change[0]] = change[1]
+		if _, err := load(env(m)); err == nil {
+			t.Errorf("%s: no error", name)
+		} else if strings.TrimSpace(err.Error()) == "" {
+			t.Errorf("%s: empty error", name)
+		}
+	}
+}

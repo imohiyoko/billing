@@ -1,0 +1,6 @@
+{
+  "prices": [
+    { "provider": "stripe", "price": "price_REPLACE_ME", "plan": "pln_REPLACE_ME" },
+    { "provider": "payjp", "price": "pln_REPLACE_ME", "plan": "pln_REPLACE_ME" }
+  ]
+}
