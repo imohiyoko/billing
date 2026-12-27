@@ -111,8 +111,9 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 
 // snapshot は契約のオブジェクトをスナップショットに変える。EventID と OccurredAt は埋めない。
 func (sub subscription) snapshot() (billing.Snapshot, error) {
-	if len(sub.Items.Data) != 1 {
-		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s has %d items; exactly one is supported", sub.ID, len(sub.Items.Data))
+	// 品目は本体（プラン）と、追加のサービスアカウントの枠の 2 つまで。どちらがどちらかは billing の本体が価格の設定で決める。
+	if n := len(sub.Items.Data); n < 1 || n > 2 {
+		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s has %d items; one or two are supported", sub.ID, n)
 	}
 	item := sub.Items.Data[0]
 	end := item.CurrentPeriodEnd
@@ -131,6 +132,9 @@ func (sub subscription) snapshot() (billing.Snapshot, error) {
 		Quantity:       item.Quantity,
 		State:          state,
 		Metadata:       sub.Metadata,
+	}
+	for _, it := range sub.Items.Data[1:] {
+		snap.Extra = append(snap.Extra, billing.Item{PriceID: it.Price.ID, Quantity: it.Quantity})
 	}
 	if end > 0 {
 		snap.PeriodEnd = time.Unix(end, 0).UTC()

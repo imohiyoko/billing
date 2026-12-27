@@ -36,11 +36,29 @@ type Snapshot struct {
 	OccurredAt     time.Time
 	SubscriptionID string // 決済サービスの契約 ID
 	CustomerID     string // 決済サービスの顧客 ID
-	PriceID        string // 決済サービスの価格・プランの ID。Catalog でプランに変える
-	Quantity       int    // シート数。シート制でなければ 0
-	State          SubState
-	PeriodEnd      time.Time         // 今の期間の終わり（分からなければゼロ値）
-	Metadata       map[string]string // 契約に付けた値。org_id と payer_org_id を読む
+	// PriceID と Quantity は契約の品目の 1 つ目（決済サービスの価格・プランの ID と数量）、Extra は 2 つ目以降。
+	// どれが本体（プラン。数量はシート数）で、どれが追加のサービスアカウント（数量は買い足した枠の数）かは、本体
+	// （Service）が Catalog で決める。決済サービスは品目の並びを決めないので、1 つ目が本体とは限らない。
+	PriceID  string
+	Quantity int // シート数。シート制でなければ 0
+	Extra    []Item
+	// MachineSeats は、品目を 1 つしか持てない決済サービスが契約のメタデータ machine_seats で持つ、追加の
+	// サービスアカウントの数（PAY.JP）。追加の品目があればそちらを使う。
+	MachineSeats int
+	State        SubState
+	PeriodEnd    time.Time         // 今の期間の終わり（分からなければゼロ値）
+	Metadata     map[string]string // 契約に付けた値。org_id と payer_org_id を読む
+}
+
+// Item は契約の品目（決済サービスの価格と数量）。
+type Item struct {
+	PriceID  string
+	Quantity int
+}
+
+// Items は契約の品目をすべて返す（1 つ目と Extra）。
+func (s Snapshot) Items() []Item {
+	return append([]Item{{PriceID: s.PriceID, Quantity: s.Quantity}}, s.Extra...)
 }
 
 // 契約のメタデータのキー。購入の入り口で決済サービスの契約に書いておく。
@@ -101,8 +119,10 @@ type Op struct {
 	PayerOrgID string
 	PlanID     string
 	Seats      int
-	Reason     string    // suspend のとき
-	CreatedAt  time.Time // 積んだ時刻
+	// MachineSeats は買い足したサービスアカウントの枠の数（iam の machine_seats。無料枠はプランが持つ）。0 にもなる
+	MachineSeats int
+	Reason       string    // suspend のとき
+	CreatedAt    time.Time // 積んだ時刻
 }
 
 // DestCRM は営業側に送る操作の送り先。そのときの Kind は CRMEventType の値。
@@ -138,17 +158,18 @@ const (
 
 // Subscription は billing の契約の記録。反映先に今どう伝えてあるかを持つ。
 type Subscription struct {
-	ID          string // Provider + ":" + ProviderID
-	Provider    string
-	ProviderID  string
-	CustomerID  string
-	OrgID       string
-	PayerOrgID  string
-	PlanID      string
-	Seats       int
-	Status      Status
-	EndsAt      *time.Time // 解約済みで、この時刻に終える
-	LastEventAt time.Time  // 反映した最新のスナップショットの時刻
+	ID           string // Provider + ":" + ProviderID
+	Provider     string
+	ProviderID   string
+	CustomerID   string
+	OrgID        string
+	PayerOrgID   string
+	PlanID       string
+	Seats        int
+	MachineSeats int // 買い足したサービスアカウントの枠の数
+	Status       Status
+	EndsAt       *time.Time // 解約済みで、この時刻に終える
+	LastEventAt  time.Time  // 反映した最新のスナップショットの時刻
 
 	// Refs はこの契約に付ける外部の ID（営業側の商談など）。CustomerRefs は負担する相手（顧客）に付ける外部の ID
 	// （決済サービスの顧客、営業側の取引先など）。どちらも保存のときに足すだけで、消さない。

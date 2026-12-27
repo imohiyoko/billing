@@ -73,3 +73,18 @@ func TestIgnoresOtherEventsAndBadSeats(t *testing.T) {
 		t.Fatal("bad seats accepted")
 	}
 }
+
+// 追加のサービスアカウントの枠の数は、契約のメタデータ machine_seats で受ける。
+func TestMachineSeatsMetadata(t *testing.T) {
+	body := `{"id":"evnt_4","type":"subscription.created","created":1,"data":{"id":"sub_1","status":"active",
+	 "plan":{"id":"p"},"metadata":{"seats":"4","machine_seats":"2"}}}`
+	snaps, err := parse("whook_test", body)
+	if err != nil || snaps[0].Quantity != 4 || snaps[0].MachineSeats != 2 {
+		t.Fatalf("%+v %v", snaps, err)
+	}
+	bad := `{"id":"evnt_5","type":"subscription.created","created":1,"data":{"id":"sub_1","status":"active",
+	 "plan":{"id":"p"},"metadata":{"machine_seats":"-1"}}}`
+	if _, err := parse("whook_test", bad); err == nil {
+		t.Fatal("bad machine_seats accepted")
+	}
+}

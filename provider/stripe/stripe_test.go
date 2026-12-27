@@ -105,3 +105,23 @@ func TestRejectsBadSignatures(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// 品目は本体と追加のサービスアカウントの枠の 2 つまで。2 つ目以降は Extra に入る。
+func TestParseTwoItems(t *testing.T) {
+	two := `{"id":"evt_2","type":"customer.subscription.updated","created":1798329600,
+ "data":{"object":{"id":"sub_1","customer":"cus_1","status":"active","metadata":{"org_id":"org_1"},
+ "items":{"data":[{"quantity":2,"price":{"id":"price_sa"}},{"quantity":5,"price":{"id":"price_pro"}}]}}}}`
+	snaps, err := parse(t, sign("whsec_test", now, two), two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := snaps[0]
+	if s.PriceID != "price_sa" || s.Quantity != 2 || len(s.Extra) != 1 || s.Extra[0] != (billing.Item{PriceID: "price_pro", Quantity: 5}) {
+		t.Fatalf("snapshot = %+v", s)
+	}
+	three := `{"id":"evt_3","type":"customer.subscription.updated","created":1798329600,
+ "data":{"object":{"id":"sub_1","status":"active","items":{"data":[{"price":{"id":"a"}},{"price":{"id":"b"}},{"price":{"id":"c"}}]}}}}`
+	if _, err := parse(t, sign("whsec_test", now, three), three); err == nil {
+		t.Fatal("three items accepted")
+	}
+}

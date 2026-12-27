@@ -217,6 +217,7 @@ func (a *api) checkout(w http.ResponseWriter, r *http.Request, c Caller) {
 		Provider         string    `json:"provider"`
 		PlanID           string    `json:"plan_id"`
 		Quantity         int       `json:"quantity"`
+		MachineSeats     int       `json:"machine_seats"`
 		OrgID            string    `json:"org_id"`
 		PayerOrgID       string    `json:"payer_org_id"`
 		SuccessURL       string    `json:"success_url"`
@@ -229,7 +230,7 @@ func (a *api) checkout(w http.ResponseWriter, r *http.Request, c Caller) {
 	}
 	a.logger.Info("billing: checkout", "caller", c.ID, "org_id", in.OrgID, "plan_id", in.PlanID)
 	u, err := a.svc.Checkout(r.Context(), a.providers, billing.CheckoutRequest{
-		Provider: in.Provider, PlanID: in.PlanID, Quantity: in.Quantity, OrgID: in.OrgID, PayerOrgID: in.PayerOrgID,
+		Provider: in.Provider, PlanID: in.PlanID, Quantity: in.Quantity, MachineSeats: in.MachineSeats, OrgID: in.OrgID, PayerOrgID: in.PayerOrgID,
 		SuccessURL: in.SuccessURL, CancelURL: in.CancelURL,
 		CustomerRefs: refs(in.CustomerRefs), SubscriptionRefs: refs(in.SubscriptionRefs),
 	})

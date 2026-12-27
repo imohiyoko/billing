@@ -60,13 +60,14 @@ func (s *Store) now() time.Time {
 	return time.Now()
 }
 
-const subColumns = `id, provider, provider_id, customer_id, org_id, payer_org_id, plan_id, seats, status, ends_at, last_event_at`
+const subColumns = `id, provider, provider_id, customer_id, org_id, payer_org_id, plan_id, seats, machine_seats, status, ends_at,
+	last_event_at`
 
 func scanSub(row pgx.Row) (billing.Subscription, error) {
 	var sub billing.Subscription
 	var status string
 	err := row.Scan(&sub.ID, &sub.Provider, &sub.ProviderID, &sub.CustomerID, &sub.OrgID, &sub.PayerOrgID,
-		&sub.PlanID, &sub.Seats, &status, &sub.EndsAt, &sub.LastEventAt)
+		&sub.PlanID, &sub.Seats, &sub.MachineSeats, &status, &sub.EndsAt, &sub.LastEventAt)
 	sub.Status = billing.Status(status)
 	if sub.EndsAt != nil {
 		t := sub.EndsAt.UTC()
@@ -107,13 +108,13 @@ func (s *Store) Update(ctx context.Context, eventID, subID string,
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `insert into billing_subscriptions (`+subColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (id) do update set provider = excluded.provider, provider_id = excluded.provider_id,
 			customer_id = excluded.customer_id, org_id = excluded.org_id, payer_org_id = excluded.payer_org_id,
-			plan_id = excluded.plan_id, seats = excluded.seats, status = excluded.status, ends_at = excluded.ends_at,
+			plan_id = excluded.plan_id, seats = excluded.seats, machine_seats = excluded.machine_seats, status = excluded.status, ends_at = excluded.ends_at,
 			last_event_at = excluded.last_event_at`,
 		subID, next.Provider, next.ProviderID, next.CustomerID, next.OrgID, next.PayerOrgID, next.PlanID, next.Seats,
-		string(next.Status), next.EndsAt, next.LastEventAt)
+		next.MachineSeats, string(next.Status), next.EndsAt, next.LastEventAt)
 	if err != nil {
 		return false, err
 	}

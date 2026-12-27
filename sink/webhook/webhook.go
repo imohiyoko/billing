@@ -40,6 +40,7 @@ type Payload struct {
 	PayerOrgID   string    `json:"payer_org_id,omitempty"`
 	PlanID       string    `json:"plan_id"`
 	Seats        int       `json:"seats,omitempty"`
+	MachineSeats int       `json:"machine_seats"` // 買い足したサービスアカウントの枠の数（0 に変えたことも伝わるよう、0 も送る）
 	Reason       string    `json:"reason,omitempty"`
 }
 
@@ -53,7 +54,8 @@ func Sign(secret string, t time.Time, body []byte) string {
 func (s *Sink) Apply(ctx context.Context, op billing.Op) error {
 	body, err := json.Marshal(Payload{
 		ID: op.Key, Type: string(op.Kind), OccurredAt: op.CreatedAt.UTC(), Subscription: op.SourceRef,
-		OrgID: op.OrgID, PayerOrgID: op.PayerOrgID, PlanID: op.PlanID, Seats: op.Seats, Reason: op.Reason,
+		OrgID: op.OrgID, PayerOrgID: op.PayerOrgID, PlanID: op.PlanID, Seats: op.Seats, MachineSeats: op.MachineSeats,
+		Reason: op.Reason,
 	})
 	if err != nil {
 		return billing.Permanent(err)

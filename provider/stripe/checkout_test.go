@@ -43,6 +43,17 @@ func TestCheckoutAndPortal(t *testing.T) {
 		t.Fatalf("path=%s form=%v", path, form)
 	}
 
+	if form.Get("line_items[1][price]") != "" {
+		t.Fatalf("second item without machine seats: %v", form)
+	}
+	if _, err := p.CreateCheckout(ctx, billing.ProviderCheckout{PriceID: "price_pro", Quantity: 3, MachinePriceID: "price_sa",
+		MachineQuantity: 2, SuccessURL: "https://app.example/ok", CancelURL: "https://app.example/ng"}); err != nil {
+		t.Fatal(err)
+	}
+	if form.Get("line_items[1][price]") != "price_sa" || form.Get("line_items[1][quantity]") != "2" {
+		t.Fatalf("machine seats item: %v", form)
+	}
+
 	u, err = p.CreatePortal(ctx, "cus_1", "https://app.example/back")
 	if err != nil || path != "/v1/billing_portal/sessions" || form.Get("customer") != "cus_1" || form.Get("return_url") != "https://app.example/back" {
 		t.Fatalf("portal: %q %v %s %v", u, err, path, form)

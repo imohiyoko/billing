@@ -18,11 +18,14 @@ type CheckoutProvider interface {
 
 // ProviderCheckout は決済サービスに渡す決済画面の中身。
 type ProviderCheckout struct {
-	PriceID    string
-	Quantity   int
-	CustomerID string // 決済サービスの顧客 ID。分かっていれば同じ顧客で作る
-	SuccessURL string
-	CancelURL  string
+	PriceID  string
+	Quantity int
+	// MachinePriceID と MachineQuantity は追加のサービスアカウントの枠の品目。MachineQuantity が 0 なら品目を足さない
+	MachinePriceID  string
+	MachineQuantity int
+	CustomerID      string // 決済サービスの顧客 ID。分かっていれば同じ顧客で作る
+	SuccessURL      string
+	CancelURL       string
 	// Metadata は契約に書く値（org_id、payer_org_id、外部の ID）。Webhook で戻ってくる
 	Metadata map[string]string
 	// ClientReference は決済画面に付ける参照（負担する相手）
@@ -34,6 +37,7 @@ type CheckoutRequest struct {
 	Provider         string
 	PlanID           string
 	Quantity         int
+	MachineSeats     int // 買い足すサービスアカウントの枠の数（無料枠は iam のプランが持つ）。0 なら足さない
 	OrgID            string
 	PayerOrgID       string // 省略すると OrgID
 	SuccessURL       string
@@ -46,6 +50,11 @@ type CheckoutRequest struct {
 type PriceCatalog interface {
 	Catalog
 	Price(provider, planID string) (string, bool)
+}
+
+// MachinePriceCatalog はプランのサービスアカウントの枠の価格も逆引きできる。
+type MachinePriceCatalog interface {
+	MachinePrice(provider, planID string) (string, bool)
 }
 
 var (
@@ -69,7 +78,8 @@ func (s *Service) Checkout(ctx context.Context, providers map[string]Provider, r
 		}
 		return "", fmt.Errorf("%w: unknown provider %q", ErrInvalid, req.Provider)
 	}
-	if req.OrgID == "" || req.PlanID == "" || req.SuccessURL == "" || req.CancelURL == "" || req.Quantity < 0 {
+	if req.OrgID == "" || req.PlanID == "" || req.SuccessURL == "" || req.CancelURL == "" || req.Quantity < 0 ||
+		req.MachineSeats < 0 {
 		return "", fmt.Errorf("%w: org_id, plan_id, success_url and cancel_url are required", ErrInvalid)
 	}
 	cat, ok := s.Catalog.(PriceCatalog)
@@ -79,6 +89,16 @@ func (s *Service) Checkout(ctx context.Context, providers map[string]Provider, r
 	price, ok := cat.Price(req.Provider, req.PlanID)
 	if !ok {
 		return "", fmt.Errorf("%w: plan %q has no single price for %s", ErrInvalid, req.PlanID, req.Provider)
+	}
+	machinePrice := ""
+	if req.MachineSeats > 0 {
+		mc, ok := s.Catalog.(MachinePriceCatalog)
+		if ok {
+			machinePrice, ok = mc.MachinePrice(req.Provider, req.PlanID)
+		}
+		if !ok {
+			return "", fmt.Errorf("%w: plan %q has no single service account price for %s", ErrInvalid, req.PlanID, req.Provider)
+		}
 	}
 	payer := req.PayerOrgID
 	if payer == "" {
@@ -112,7 +132,8 @@ func (s *Service) Checkout(ctx context.Context, providers map[string]Provider, r
 	if qty == 0 {
 		qty = 1
 	}
-	return p.CreateCheckout(ctx, ProviderCheckout{PriceID: price, Quantity: qty, CustomerID: customerID,
+	return p.CreateCheckout(ctx, ProviderCheckout{PriceID: price, Quantity: qty, MachinePriceID: machinePrice,
+		MachineQuantity: req.MachineSeats, CustomerID: customerID,
 		SuccessURL: req.SuccessURL, CancelURL: req.CancelURL, Metadata: meta, ClientReference: payer})
 }
 

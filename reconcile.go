@@ -26,7 +26,9 @@ type SinkEntitlement struct {
 	SourceRef string // billing の契約 ID
 	PlanID    string
 	Seats     int
-	Status    Status // StatusActive、StatusSuspended、StatusEnded
+	// MachineSeats は買い足したサービスアカウントの枠の数
+	MachineSeats int
+	Status       Status // StatusActive、StatusSuspended、StatusEnded
 	// SuspendReason は止めた理由。billing が止めたものは ReasonUnpaid。それ以外は人が止めたものとして再開しない
 	SuspendReason string
 }
@@ -108,16 +110,16 @@ func (s *Service) reconcileSnapshot(ctx context.Context, snap Snapshot, at time.
 			return false, nil // 始まっていない契約と、記録に無いまま終わった契約は取り込まない
 		}
 	} else {
-		planID, ok := s.Catalog.Plan(snap.Provider, snap.PriceID)
-		if !ok && snap.State != SubPending && snap.State != SubEnded {
-			return false, fmt.Errorf("%w: %s %s", ErrUnknownPrice, snap.Provider, snap.PriceID)
+		t, err := s.termsOf(snap)
+		if err != nil {
+			return false, err
 		}
-		next, ops, err := plan(rec, snap, planID)
+		next, ops, err := plan(rec, snap, t)
 		if err != nil {
 			return false, err
 		}
 		if len(ops) == 0 && next.Status == rec.Status && next.PlanID == rec.PlanID && next.Seats == rec.Seats &&
-			sameTime(next.EndsAt, rec.EndsAt) {
+			next.MachineSeats == rec.MachineSeats && sameTime(next.EndsAt, rec.EndsAt) {
 			return false, nil // 記録と同じ
 		}
 	}
@@ -194,7 +196,7 @@ func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscripti
 	_, err = s.Store.Update(ctx, eventID, rec.ID, func(cur Subscription, found bool) (Subscription, []Op, error) {
 		// 読んでから記録が変わっていたら、その変更の操作が合わせるので何もしない
 		if !found || !cur.LastEventAt.Equal(rec.LastEventAt) || cur.Status != rec.Status || cur.PlanID != rec.PlanID ||
-			cur.Seats != rec.Seats {
+			cur.Seats != rec.Seats || cur.MachineSeats != rec.MachineSeats {
 			return cur, nil, nil
 		}
 		for i := range ops {
@@ -215,7 +217,8 @@ func (s *Service) reconcileSub(ctx context.Context, r SinkReader, rec Subscripti
 // 再開する操作は出さず、held = true を返す。
 func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 	op := func(kind OpKind, planID string) Op {
-		return Op{SourceRef: rec.ID, Kind: kind, OrgID: rec.OrgID, PayerOrgID: rec.PayerOrgID, PlanID: planID, Seats: rec.Seats}
+		return Op{SourceRef: rec.ID, Kind: kind, OrgID: rec.OrgID, PayerOrgID: rec.PayerOrgID, PlanID: planID, Seats: rec.Seats,
+			MachineSeats: rec.MachineSeats}
 	}
 	var cur *SinkEntitlement
 	endedHere := false
@@ -249,7 +252,7 @@ func repairOps(rec Subscription, ents []SinkEntitlement) (ops []Op, held bool) {
 			}
 			return append(fix, ops...), false
 		}
-		if rec.Seats > 0 && cur.Seats != rec.Seats {
+		if (rec.Seats > 0 && cur.Seats != rec.Seats) || cur.MachineSeats != rec.MachineSeats {
 			ops = append(ops, op(OpSetSeats, rec.PlanID))
 		}
 		switch {

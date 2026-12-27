@@ -16,10 +16,11 @@ import (
 
 // fakeIAM は iam の利用権の管理 API のうち、シンクが使う部分だけを真似る。
 type fakeIAM struct {
-	mu    sync.Mutex
-	ents  []*entitlement
-	calls []string
-	fail  int // この HTTP ステータスで全部失敗させる
+	mu     sync.Mutex
+	ents   []*entitlement
+	calls  []string
+	bodies []map[string]int // set-seats の本文
+	fail   int              // この HTTP ステータスで全部失敗させる
 }
 
 func (f *fakeIAM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,13 +88,19 @@ func (f *fakeIAM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "end":
 			e.Status = "ended"
 		case "set-seats":
-			var in struct{ Seats int }
+			var in map[string]int
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			if in.Seats < 2 {
-				writeErr(http.StatusConflict, "seats_exhausted")
-				return
+			f.bodies = append(f.bodies, in)
+			if n, ok := in["seats"]; ok {
+				if n < 2 {
+					writeErr(http.StatusConflict, "seats_exhausted")
+					return
+				}
+				e.Seats = n
 			}
-			e.Seats = in.Seats
+			if n, ok := in["machine_seats"]; ok {
+				e.MachineSeats = n
+			}
 		}
 		_ = json.NewEncoder(w).Encode(e)
 	default:
@@ -214,5 +221,45 @@ func TestRespectsManualChanges(t *testing.T) {
 	got, err := s.Entitlements(ctx, "org_1")
 	if err != nil || got[1].SuspendReason != "abuse" {
 		t.Fatalf("entitlements = %+v %v", got, err)
+	}
+}
+
+// サービスアカウントの枠（iam の ADR 0147）：付けるときに machine_seats を送り、set-seats では変わった数だけを送る。
+func TestMachineSeats(t *testing.T) {
+	f, s := setup(t)
+	ctx := context.Background()
+	g := op(billing.OpGrant, "pro", 0)
+	g.MachineSeats = 2
+	if err := s.Apply(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if e := f.ents[0]; e.Seats != 0 || e.MachineSeats != 2 {
+		t.Fatalf("granted = %+v", e)
+	}
+	set := op(billing.OpSetSeats, "pro", 0)
+	set.MachineSeats = 0
+	if err := s.Apply(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.bodies) != 1 || len(f.bodies[0]) != 1 || f.bodies[0]["machine_seats"] != 0 {
+		t.Fatalf("set-seats bodies = %v", f.bodies)
+	}
+	// 変わっていなければ送らない。
+	if err := s.Apply(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.bodies) != 1 {
+		t.Fatalf("set-seats sent again: %v", f.bodies)
+	}
+	ents, err := s.Entitlements(ctx, "org_1")
+	if err != nil || len(ents) != 1 || ents[0].MachineSeats != 0 {
+		t.Fatalf("Entitlements = %+v, %v", ents, err)
+	}
+	set.MachineSeats = 3
+	if err := s.Apply(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := s.Entitlements(ctx, "org_1"); ents[0].MachineSeats != 3 {
+		t.Fatalf("Entitlements = %+v", ents)
 	}
 }
