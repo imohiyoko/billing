@@ -1,4 +1,5 @@
 // Package stripe は Stripe のアダプタ。Webhook の署名を確かめ、契約（Subscription）のイベントをスナップショットに変える。
+// 秘密鍵があれば、決済画面（Checkout Session）と顧客ポータルも作れる。
 //
 // SDK は使わず、標準ライブラリだけで書く。契約の品目（items）は 1 つだけを前提にする。
 package stripe
@@ -28,6 +29,11 @@ type Provider struct {
 	// Tolerance は署名の時刻のずれの許容。0 なら 5 分。
 	Tolerance time.Duration
 	Now       func() time.Time
+
+	// SecretKey は API の秘密鍵（sk_... か、権限を絞った rk_...）。決済画面と顧客ポータルを作るときだけ使う。
+	SecretKey string
+	APIBase   string // 空なら DefaultAPIBase
+	Client    *http.Client
 }
 
 func (p *Provider) Name() string { return Name }

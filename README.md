@@ -5,7 +5,7 @@
 - 決済サービス: Stripe、PAY.JP
 - 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
 
-> まだ作り始めたところで、本番で使える状態ではない（購入の入り口と突き合わせがまだ無い）。
+> まだ作り始めたところで、本番で使える状態ではない（決済サービスとの突き合わせがまだ無い）。
 
 ## 役割
 
@@ -77,12 +77,36 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
 | `BILLING_DATABASE_URL` | PostgreSQL の接続先。表は起動時に作る。無ければメモリに持つ（再起動で消える） |
 | `BILLING_CATALOG` | 価格とプランの対応のファイル（[例](example.catalog.json)） |
 | `STRIPE_WEBHOOK_SECRET` | Stripe の Webhook の署名シークレット（`whsec_...`） |
+| `STRIPE_SECRET_KEY` | 決済画面と顧客ポータルを作るときの Stripe の API キー。権限を絞った制限付きキー（`rk_...`）を勧める |
+| `BILLING_API_KEY` | 購入の入り口の API の鍵。無ければ API を出さない |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
 | `BILLING_SINK` | `iam`、`webhook`、`none` |
 | `IAM_BASE_URL`、`IAM_API_KEY` | `BILLING_SINK=iam` のとき |
 | `SINK_WEBHOOK_URL`、`SINK_WEBHOOK_SECRET` | `BILLING_SINK=webhook` のとき |
 
 Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
+
+### 購入の入り口の API
+
+自分のアプリや営業側のシステムのサーバーから、`Authorization: Bearer <BILLING_API_KEY>` を付けて呼ぶ。
+ブラウザから直接は呼ばない。
+
+```http
+POST /v1/checkout
+{"provider": "stripe", "plan_id": "pln_pro", "quantity": 5, "org_id": "org_1",
+ "success_url": "https://app.example/done", "cancel_url": "https://app.example/cancel",
+ "customer_refs": [{"system": "salesforce", "kind": "account", "id": "001..."}],
+ "subscription_refs": [{"system": "salesforce", "kind": "opportunity", "id": "006..."}]}
+→ {"url": "https://checkout.stripe.com/..."}
+
+POST /v1/portal
+{"provider": "stripe", "org_id": "org_1", "return_url": "https://app.example/settings"}
+→ {"url": "https://billing.stripe.com/..."}
+```
+
+`plan_id` は設定の価格とプランの対応から価格に引き直す（同じプランに価格が 2 つ以上あると使えない）。
+`org_id` と外部の ID は契約のメタデータに書かれ、Webhook で戻ってきたときに顧客と契約に付く。
+PAY.JP は API v1 にこの形の決済画面が無いので、`501 unsupported` を返す。
 
 ```sh
 go run ./cmd/billing
@@ -97,7 +121,6 @@ go run ./cmd/billing
 
 ## これから
 
-- 購入の入り口（決済画面と顧客ポータルのリンクを作る API）
 - 決済サービスと反映先の突き合わせ
 - 決済サービスにできないことの補い（請求書など）
 
