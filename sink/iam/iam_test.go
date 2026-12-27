@@ -78,7 +78,10 @@ func (f *fakeIAM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch verb {
 		case "suspend":
+			var in struct{ Reason string }
+			_ = json.NewDecoder(r.Body).Decode(&in)
 			e.Status = "suspended"
+			e.Reason = in.Reason
 		case "resume":
 			e.Status = "active"
 		case "end":
@@ -182,5 +185,34 @@ func TestEntitlements(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != (billing.SinkEntitlement{SourceRef: "stripe:sub_1", PlanID: "basic", Seats: 3, Status: billing.StatusSuspended}) {
 		t.Fatalf("entitlements = %+v", got)
+	}
+}
+
+func TestRespectsManualChanges(t *testing.T) {
+	f, s := setup(t)
+	ctx := context.Background()
+	f.ents = []*entitlement{
+		{ID: "ent_1", OrgID: "org_1", PlanID: "basic", Seats: 3, Source: "subscription", SourceRef: "stripe:sub_1", Status: "ended"},
+		{ID: "ent_2", OrgID: "org_1", PlanID: "pro", Seats: 3, Source: "subscription", SourceRef: "stripe:sub_1",
+			Status: "suspended", Reason: "abuse"},
+	}
+	for _, o := range []billing.Op{op(billing.OpSetSeats, "basic", 5), op(billing.OpSuspend, "basic", 0)} {
+		if err := s.Apply(ctx, o); !errors.Is(err, ErrEndedOutside) {
+			t.Fatalf("%s on an entitlement ended by hand: %v", o.Kind, err)
+		}
+		var perm *billing.PermanentError
+		if !errors.As(s.Apply(ctx, o), &perm) {
+			t.Fatalf("%s: not permanent", o.Kind)
+		}
+	}
+	if err := s.Apply(ctx, op(billing.OpResume, "pro", 0)); !errors.Is(err, ErrSuspendedOutside) {
+		t.Fatalf("resume of a manual suspension: %v", err)
+	}
+	if f.ents[1].Status != "suspended" {
+		t.Fatal("manual suspension was lifted")
+	}
+	got, err := s.Entitlements(ctx, "org_1")
+	if err != nil || got[1].SuspendReason != "abuse" {
+		t.Fatalf("entitlements = %+v %v", got, err)
 	}
 }

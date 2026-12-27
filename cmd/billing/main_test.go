@@ -15,23 +15,26 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	withKeys := map[string]string{"STRIPE_SECRET_KEY": "rk", "PAYJP_WEBHOOK_TOKEN": "whook", "PAYJP_SECRET_KEY": "sk",
-		"BILLING_RECONCILE_INTERVAL": "0"}
+		"BILLING_RECONCILE_INTERVAL": "0", "BILLING_INTROSPECTION_URL": "https://iam/oauth2/introspect",
+		"BILLING_INTROSPECTION_CLIENT_ID": "billing", "BILLING_INTROSPECTION_CLIENT_SECRET": "s",
+		"BILLING_INTROSPECTION_AUDIENCE": "https://billing.example"}
 	for k, v := range base {
 		withKeys[k] = v
 	}
 	c, err = load(env(withKeys))
-	if err != nil || len(c.listers) != 2 || c.reconcileEvery != 0 {
+	if err != nil || len(c.listers) != 2 || c.reconcileEvery != 0 || len(c.auths) != 1 {
 		t.Fatalf("with keys: %+v %v", c, err)
 	}
 	for name, change := range map[string][2]string{
-		"no catalog":       {"BILLING_CATALOG", ""},
-		"no provider":      {"STRIPE_WEBHOOK_SECRET", ""},
-		"bad sink":         {"BILLING_SINK", "nope"},
-		"iam without key":  {"BILLING_SINK", "iam"},
-		"webhook no setup": {"BILLING_SINK", "webhook"},
-		"crm no setup":     {"BILLING_CRM", "webhook"},
-		"bad crm":          {"BILLING_CRM", "salesforce"},
-		"bad interval":     {"BILLING_RECONCILE_INTERVAL", "hourly"},
+		"no catalog":                   {"BILLING_CATALOG", ""},
+		"no provider":                  {"STRIPE_WEBHOOK_SECRET", ""},
+		"bad sink":                     {"BILLING_SINK", "nope"},
+		"iam without key":              {"BILLING_SINK", "iam"},
+		"webhook no setup":             {"BILLING_SINK", "webhook"},
+		"crm no setup":                 {"BILLING_CRM", "webhook"},
+		"bad crm":                      {"BILLING_CRM", "salesforce"},
+		"bad interval":                 {"BILLING_RECONCILE_INTERVAL", "hourly"},
+		"introspection without client": {"BILLING_INTROSPECTION_URL", "https://iam/oauth2/introspect"},
 	} {
 		m := map[string]string{}
 		for k, v := range base {

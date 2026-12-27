@@ -106,43 +106,59 @@ func (f *fakeReader) Entitlements(_ context.Context, org string) ([]billing.Sink
 func TestReconcileSink(t *testing.T) {
 	ref := "stripe:sub_1"
 	ent := func(plan string, seats int, st billing.Status) billing.SinkEntitlement {
-		return billing.SinkEntitlement{SourceRef: ref, PlanID: plan, Seats: seats, Status: st}
+		e := billing.SinkEntitlement{SourceRef: ref, PlanID: plan, Seats: seats, Status: st}
+		if st == billing.StatusSuspended {
+			e.SuspendReason = billing.ReasonUnpaid
+		}
+		return e
 	}
+	manual := func(e billing.SinkEntitlement) billing.SinkEntitlement { e.SuspendReason = "abuse"; return e }
 	cases := []struct {
 		name  string
 		setup func(e *env)
 		have  []billing.SinkEntitlement
 		want  string
+		held  bool
 	}{
 		{"matches", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
-			[]billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, ""},
+			[]billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "", false},
 		{"missing grant", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
-			nil, "grant:basic"},
+			nil, "grant:basic", false},
 		{"missing while suspended", func(e *env) {
 			e.send(billing.SubActive, "price_basic", 3)
 			e.send(billing.SubUnpaid, "price_basic", 3)
-		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusEnded)}, "grant:basic suspend:basic"},
+		}, nil, "grant:basic suspend:basic", false},
+		{"ended by hand is not granted again", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
+			[]billing.SinkEntitlement{ent("basic", 3, billing.StatusEnded)}, "", true},
+		{"suspended by hand is not resumed", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
+			[]billing.SinkEntitlement{manual(ent("basic", 3, billing.StatusSuspended))}, "", true},
+		{"suspended by hand still gets seats", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
+			[]billing.SinkEntitlement{manual(ent("basic", 2, billing.StatusSuspended))}, "set_seats:basic", true},
+		{"old plan ended, new plan missing", func(e *env) {
+			e.send(billing.SubActive, "price_basic", 3)
+			e.send(billing.SubActive, "price_pro", 3)
+		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusEnded)}, "grant:pro", false},
 		{"seats and resume", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
-			[]billing.SinkEntitlement{ent("basic", 2, billing.StatusSuspended)}, "set_seats:basic resume:basic"},
+			[]billing.SinkEntitlement{ent("basic", 2, billing.StatusSuspended)}, "set_seats:basic resume:basic", false},
 		{"suspend", func(e *env) {
 			e.send(billing.SubActive, "price_basic", 3)
 			e.send(billing.SubUnpaid, "price_basic", 3)
-		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "suspend:basic"},
+		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "suspend:basic", false},
 		{"leftover plan", func(e *env) {
 			e.send(billing.SubActive, "price_basic", 3)
 			e.send(billing.SubActive, "price_pro", 3)
-		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive), ent("pro", 3, billing.StatusActive)}, "end:basic"},
+		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive), ent("pro", 3, billing.StatusActive)}, "end:basic", false},
 		{"grant before end", func(e *env) {
 			e.send(billing.SubActive, "price_basic", 3)
 			e.send(billing.SubActive, "price_pro", 3)
-		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "grant:pro end:basic"},
+		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "grant:pro end:basic", false},
 		{"ended", func(e *env) {
 			e.send(billing.SubActive, "price_basic", 3)
 			e.send(billing.SubEnded, "price_basic", 3)
-		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "end:basic"},
+		}, []billing.SinkEntitlement{ent("basic", 3, billing.StatusActive)}, "end:basic", false},
 		{"other source refs are ignored", func(e *env) { e.send(billing.SubActive, "price_basic", 3) },
 			[]billing.SinkEntitlement{ent("basic", 3, billing.StatusActive),
-				{SourceRef: "stripe:other", PlanID: "basic", Status: billing.StatusActive}}, ""},
+				{SourceRef: "stripe:other", PlanID: "basic", Status: billing.StatusActive}}, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -157,6 +173,9 @@ func TestReconcileSink(t *testing.T) {
 			e.dispatch()
 			if got := e.sink.kinds(); got != c.want {
 				t.Fatalf("ops = %q, want %q (report %+v)", got, c.want, rep)
+			}
+			if got := len(rep.Held) == 1; got != c.held {
+				t.Fatalf("held = %v, want %v", rep.Held, c.held)
 			}
 			if wantFixed := 0; c.want != "" {
 				wantFixed = 1

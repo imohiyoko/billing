@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,5 +105,66 @@ func TestCheckoutAPI(t *testing.T) {
 	h = httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{})
 	if c, _ := call("/v1/checkout", "key", ok); c != http.StatusNotFound {
 		t.Fatalf("disabled: %d", c)
+	}
+}
+
+type fakeAuth map[string]httpapi.Caller
+
+func (f fakeAuth) Authenticate(_ context.Context, token string) (httpapi.Caller, error) {
+	if token == "down" {
+		return httpapi.Caller{}, errors.New("iam is down")
+	}
+	c, ok := f[token]
+	if !ok {
+		return httpapi.Caller{}, httpapi.ErrUnauthenticated
+	}
+	return c, nil
+}
+
+func TestTokenAuth(t *testing.T) {
+	cat, _ := billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"pln_pro","plan":"pro"}]}`))
+	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: &rec{}}
+	auth := fakeAuth{
+		"crm":    {ID: "sa_crm", Scopes: []string{httpapi.ScopeCheckout, httpapi.ScopePortal}},
+		"portal": {ID: "sa_portal", Scopes: []string{httpapi.ScopePortal}},
+		"org1":   {ID: "sa_org1", OrgID: "org_1", Scopes: []string{httpapi.ScopeCheckout}},
+	}
+	h := httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}})
+	call := func(token, body string) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/checkout", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	body := func(org, payer string) string {
+		return `{"provider":"payjp","plan_id":"pro","org_id":"` + org + `","payer_org_id":"` + payer +
+			`","success_url":"https://ok","cancel_url":"https://ng"}`
+	}
+	for _, c := range []struct {
+		token, org, payer string
+		want              int
+	}{
+		{"key", "org_9", "", http.StatusOK},           // 固定の鍵はどの Org も
+		{"crm", "org_9", "", http.StatusOK},           // Org に属さないサービスアカウントはどの Org も
+		{"portal", "org_1", "", http.StatusForbidden}, // スコープが足りない
+		{"org1", "org_1", "", http.StatusOK},
+		{"org1", "org_2", "", http.StatusForbidden},      // 別の Org
+		{"org1", "org_1", "org_2", http.StatusForbidden}, // 負担する相手も自分の Org だけ
+		{"nope", "org_1", "", http.StatusUnauthorized},
+		{"down", "org_1", "", http.StatusServiceUnavailable},
+	} {
+		if got := call(c.token, body(c.org, c.payer)); got != c.want {
+			t.Errorf("%s %s/%s = %d, want %d", c.token, c.org, c.payer, got, c.want)
+		}
+	}
+
+	// 固定の鍵が無くても、トークンだけで API を出せる
+	h = httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
+	if got := call("crm", body("org_1", "")); got != http.StatusOK {
+		t.Fatalf("token only: %d", got)
+	}
+	if got := call("key", body("org_1", "")); got != http.StatusUnauthorized {
+		t.Fatalf("key without APIKey: %d", got)
 	}
 }

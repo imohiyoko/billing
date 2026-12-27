@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/billing"
+	"github.com/imohiyoko/billing/auth/introspection"
 	crmwebhook "github.com/imohiyoko/billing/crm/webhook"
 	"github.com/imohiyoko/billing/httpapi"
 	"github.com/imohiyoko/billing/provider/payjp"
@@ -68,10 +69,11 @@ func run(logger *slog.Logger) error {
 		go reconcileLoop(ctx, svc, cfg, logger)
 	}
 
-	if cfg.apiKey == "" {
-		logger.Warn("billing: BILLING_API_KEY is not set; the checkout API is disabled")
+	if cfg.apiKey == "" && len(cfg.auths) == 0 {
+		logger.Warn("billing: neither BILLING_API_KEY nor BILLING_INTROSPECTION_URL is set; the checkout API is disabled")
 	}
-	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, httpapi.Options{APIKey: cfg.apiKey, Logger: logger}),
+	opts := httpapi.Options{APIKey: cfg.apiKey, Authenticators: cfg.auths, Logger: logger}
+	srv := &http.Server{Addr: cfg.addr, Handler: httpapi.Handler(svc, cfg.providers, opts),
 		ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -153,6 +155,7 @@ type config struct {
 	sink        billing.Sink
 	crm         billing.CRM
 
+	auths          []httpapi.Authenticator
 	listers        []billing.SubscriptionLister
 	reconcileEvery time.Duration
 }
@@ -180,6 +183,14 @@ func load(env func(string) string) (config, error) {
 		if p.SecretKey != "" {
 			c.listers = append(c.listers, p)
 		}
+	}
+	if u := env("BILLING_INTROSPECTION_URL"); u != "" {
+		a := &introspection.Authenticator{URL: u, ClientID: env("BILLING_INTROSPECTION_CLIENT_ID"),
+			ClientSecret: env("BILLING_INTROSPECTION_CLIENT_SECRET"), Audience: env("BILLING_INTROSPECTION_AUDIENCE"), Client: client}
+		if a.ClientID == "" || a.ClientSecret == "" || a.Audience == "" {
+			return c, errors.New("BILLING_INTROSPECTION_URL needs BILLING_INTROSPECTION_CLIENT_ID, BILLING_INTROSPECTION_CLIENT_SECRET and BILLING_INTROSPECTION_AUDIENCE")
+		}
+		c.auths = append(c.auths, a)
 	}
 	c.reconcileEvery = time.Hour
 	if v := env("BILLING_RECONCILE_INTERVAL"); v != "" {
