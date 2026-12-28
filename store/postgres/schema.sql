@@ -74,3 +74,41 @@ create table if not exists billing_invoice_numbers (
     kind text primary key,
     last bigint not null
 );
+
+-- 従量の価格のメーター（後から足した列）
+alter table billing_subscriptions add column if not exists meter text not null default '';
+create index if not exists billing_subscriptions_meter_org on billing_subscriptions (meter, org_id) where meter <> '';
+create index if not exists billing_subscriptions_meter_customer on billing_subscriptions (meter, provider, customer_id) where meter <> '';
+
+-- 使用量の報告（契約・メーター・1 分ごとの合計）。決済サービスのメーターに送る
+create table if not exists billing_meter_reports (
+    id              text primary key,       -- 決済サービスに渡す識別子
+    subscription_id text not null,
+    meter           text not null,
+    units           bigint not null,
+    occurred_at     timestamptz not null,
+    state           text not null default 'pending' check (state in ('pending', 'sent', 'dead')),
+    attempts        integer not null default 0,
+    next_attempt_at timestamptz not null,
+    maybe_sent_at   timestamptz,            -- 届いたかもしれない最初の送信の時刻
+    last_error      text not null default '',
+    created_at      timestamptz not null
+);
+create index if not exists billing_meter_reports_pending on billing_meter_reports (next_attempt_at) where state = 'pending';
+
+-- 使用量の記録。units は受け取ったときの重みで決めた単位数
+create table if not exists billing_meter_events (
+    org_id          text not null,
+    event_id        text not null,          -- 連携先が付けた ID（重複の判定）
+    subscription_id text not null,
+    meter           text not null,
+    operation       text not null,
+    quantity        bigint not null,
+    units           bigint not null,
+    occurred_at     timestamptz not null,
+    recorded_at     timestamptz not null,
+    report_id       text references billing_meter_reports (id), -- 入れた報告。まだなら null
+    primary key (org_id, event_id)
+);
+create index if not exists billing_meter_events_unreported on billing_meter_events (occurred_at) where report_id is null;
+create index if not exists billing_meter_events_org on billing_meter_events (org_id, occurred_at);

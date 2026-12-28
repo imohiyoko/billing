@@ -23,6 +23,7 @@ type ProviderCheckout struct {
 	// MachinePriceID と MachineQuantity は追加のサービスアカウントの枠の品目。MachineQuantity が 0 なら品目を足さない
 	MachinePriceID  string
 	MachineQuantity int
+	UsagePriceID    string // 従量の品目の価格。空なら品目を足さない
 	CustomerID      string // 決済サービスの顧客 ID。分かっていれば同じ顧客で作る
 	SuccessURL      string
 	CancelURL       string
@@ -128,13 +129,43 @@ func (s *Service) Checkout(ctx context.Context, providers map[string]Provider, r
 	if err != nil {
 		return "", err
 	}
+	usagePrice, err := s.usagePrice(ctx, req, customerID)
+	if err != nil {
+		return "", err
+	}
 	qty := req.Quantity
 	if qty == 0 {
 		qty = 1
 	}
 	return p.CreateCheckout(ctx, ProviderCheckout{PriceID: price, Quantity: qty, MachinePriceID: machinePrice,
-		MachineQuantity: req.MachineSeats, CustomerID: customerID,
+		MachineQuantity: req.MachineSeats, UsagePriceID: usagePrice, CustomerID: customerID,
 		SuccessURL: req.SuccessURL, CancelURL: req.CancelURL, Metadata: meta, ClientReference: payer})
+}
+
+// usagePrice はプランの従量の価格を返す（無ければ空）。同じ顧客に同じメーターの使える契約がもうあれば、使った分が
+// 両方の契約に請求されるので断る。
+func (s *Service) usagePrice(ctx context.Context, req CheckoutRequest, customerID string) (string, error) {
+	mc, ok := s.Catalog.(MeterCatalog)
+	if !ok {
+		return "", nil
+	}
+	price, meter, err := mc.UsagePrice(req.Provider, req.PlanID)
+	if errors.Is(err, ErrNoUsagePrice) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if customerID != "" {
+		n, err := s.liveOnMeter(ctx, req.Provider, customerID, meter)
+		if err != nil {
+			return "", err
+		}
+		if n > 0 {
+			return "", fmt.Errorf("%w: the payer already has a subscription on meter %q", ErrInvalid, meter)
+		}
+	}
+	return price, nil
 }
 
 // Portal は負担する相手 payerOrgID の顧客ポータルを作り、その URL を返す。

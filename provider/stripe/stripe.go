@@ -1,7 +1,7 @@
 // Package stripe は Stripe のアダプタ。Webhook の署名を確かめ、契約（Subscription）のイベントをスナップショットに変える。
 // 秘密鍵があれば、決済画面（Checkout Session）と顧客ポータルも作れる。
 //
-// SDK は使わず、標準ライブラリだけで書く。契約の品目（items）は 1 つだけを前提にする。
+// SDK は使わず、標準ライブラリだけで書く。契約の品目（items）は 3 つまで（プラン、サービスアカウントの枠、従量）。
 package stripe
 
 import (
@@ -43,7 +43,7 @@ type Provider struct {
 func (p *Provider) Name() string { return Name }
 
 func (p *Provider) Capabilities() billing.Capabilities {
-	return billing.Capabilities{Quantity: true, Proration: true, Retry: true, Invoices: true, Tax: true}
+	return billing.Capabilities{Quantity: true, Proration: true, Retry: true, Invoices: true, Tax: true, Metered: true}
 }
 
 // Verify は Stripe-Signature ヘッダーを確かめる（https://docs.stripe.com/webhooks#verify-manually）。
@@ -118,9 +118,9 @@ func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot,
 
 // snapshot は契約のオブジェクトをスナップショットに変える。EventID と OccurredAt は埋めない。
 func (sub subscription) snapshot() (billing.Snapshot, error) {
-	// 品目は本体（プラン）と、追加のサービスアカウントの枠の 2 つまで。どちらがどちらかは billing の本体が価格の設定で決める。
-	if n := len(sub.Items.Data); n < 1 || n > 2 {
-		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s has %d items; one or two are supported", sub.ID, n)
+	// 品目は本体（プラン）と、追加のサービスアカウントの枠と、従量の 3 つまで。どれがどれかは billing の本体が価格の設定で決める。
+	if n := len(sub.Items.Data); n < 1 || n > 3 {
+		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s has %d items; one to three are supported", sub.ID, n)
 	}
 	item := sub.Items.Data[0]
 	end := item.CurrentPeriodEnd

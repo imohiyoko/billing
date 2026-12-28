@@ -32,12 +32,17 @@ type Store struct {
 
 	invoices map[string]billing.Invoice
 	numbers  map[billing.InvoiceKind]int64
+
+	meterSeen    map[[2]string]bool // (OrgID, EventID)
+	meterEvents  []*meterEvent
+	meterReports []*meterReport
 }
 
 // New は空の Store を返す。
 func New() *Store {
 	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}, custs: map[string]bool{},
-		refs: map[billing.ExternalRef]billing.Owner{}, invoices: map[string]billing.Invoice{}, numbers: map[billing.InvoiceKind]int64{}}
+		refs: map[billing.ExternalRef]billing.Owner{}, invoices: map[string]billing.Invoice{}, numbers: map[billing.InvoiceKind]int64{},
+		meterSeen: map[[2]string]bool{}}
 }
 
 func (s *Store) now() time.Time {

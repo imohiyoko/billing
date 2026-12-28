@@ -23,6 +23,8 @@ func Run(t *testing.T, newStore func(t *testing.T, clock *Clock) billing.Store) 
 	t.Run("EndingBy", func(t *testing.T) { testEndingBy(t, newStore) })
 	t.Run("ListAndPending", func(t *testing.T) { testList(t, newStore) })
 	t.Run("Invoices", func(t *testing.T) { testInvoices(t, newStore) })
+	t.Run("Meters", func(t *testing.T) { testMeters(t, newStore) })
+	t.Run("MetersConcurrent", func(t *testing.T) { testMetersConcurrent(t, newStore) })
 }
 
 func testList(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {

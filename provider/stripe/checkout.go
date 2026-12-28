@@ -78,10 +78,18 @@ func (p *Provider) call(ctx context.Context, method, path string, form url.Value
 		if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
 			msg = e.Error.Message
 		}
-		return nil, fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, msg)
+		return nil, &apiError{status: resp.StatusCode, msg: msg}
 	}
 	return b, nil
 }
+
+// apiError は Stripe が返した誤り。
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("stripe: HTTP %d: %s", e.status, e.msg) }
 
 func urlOf(out map[string]any) (string, error) {
 	u, _ := out["url"].(string)
@@ -100,6 +108,13 @@ func (p *Provider) CreateCheckout(ctx context.Context, req billing.ProviderCheck
 	if req.MachineQuantity > 0 {
 		f.Set("line_items[1][price]", req.MachinePriceID)
 		f.Set("line_items[1][quantity]", strconv.Itoa(req.MachineQuantity))
+	}
+	if req.UsagePriceID != "" {
+		n := 1
+		if req.MachineQuantity > 0 {
+			n = 2
+		}
+		f.Set("line_items["+strconv.Itoa(n)+"][price]", req.UsagePriceID) // 従量の品目には数量を付けない
 	}
 	f.Set("success_url", req.SuccessURL)
 	f.Set("cancel_url", req.CancelURL)

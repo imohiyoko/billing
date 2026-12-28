@@ -36,6 +36,9 @@ type Store interface {
 	// Invoices は条件に合う請求書を、IssuedAt の新しい順（同じなら ID の逆順）に返す。
 	Invoices(ctx context.Context, f InvoiceFilter) ([]Invoice, error)
 
+	// 使用量の記録と報告（従量課金）
+	MeterStore
+
 	// EndingBy は EndsAt が t 以前で、まだ終えていない契約を返す。
 	EndingBy(ctx context.Context, t time.Time) ([]Subscription, error)
 

@@ -160,5 +160,5 @@ func (a *api) invoiceDocument(w http.ResponseWriter, r *http.Request, c Caller) 
 
 func (a *api) internal(w http.ResponseWriter, err error) {
 	a.logger.Error("billing: api", "err", err)
-	writeError(w, http.StatusInternalServerError, "internal", "could not read the records")
+	writeError(w, http.StatusInternalServerError, "internal", "could not read or write the records")
 }
