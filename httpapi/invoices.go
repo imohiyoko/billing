@@ -76,6 +76,18 @@ func (a *api) invoices(w http.ResponseWriter, r *http.Request, c Caller) {
 			}
 		}
 	}
+	if f.After != "" {
+		// ほかの Org の請求書の ID を渡して、あるかどうかを確かめられないようにする
+		cur, ok, err := a.svc.Store.Invoice(r.Context(), f.After)
+		if err != nil {
+			a.internal(w, err)
+			return
+		}
+		if !ok || f.PayerOrgID != "" && cur.PayerOrgID != f.PayerOrgID {
+			writeError(w, http.StatusBadRequest, "invalid_request", "after is not an invoice in this list")
+			return
+		}
+	}
 	limit := f.Limit
 	f.Limit++ // 次のページがあるかを見る
 	invs, err := a.svc.Store.Invoices(r.Context(), f)

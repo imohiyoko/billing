@@ -125,6 +125,7 @@ func (s *Service) reconcileSnapshot(ctx context.Context, snap Snapshot, at time.
 	}
 	snap.EventID = fmt.Sprintf("reconcile:%d:%s", at.UnixNano(), snap.SubscriptionID)
 	snap.OccurredAt = at
+	snap.observed = true
 	if err := s.Apply(ctx, snap); err != nil {
 		return false, err
 	}

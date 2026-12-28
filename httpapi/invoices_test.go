@@ -97,6 +97,8 @@ func TestInvoiceAPI(t *testing.T) {
 		{"GET", "/v1/invoices", "nope", "", http.StatusUnauthorized},
 		{"GET", "/v1/invoices?limit=0", "crm", "", http.StatusBadRequest},
 		{"GET", "/v1/invoices?from=yesterday", "crm", "", http.StatusBadRequest},
+		{"GET", "/v1/invoices?after=payjp:ch_2", "org1", "", http.StatusBadRequest}, // ほかの Org のものと、無いものを区別させない
+		{"GET", "/v1/invoices?after=payjp:none", "org1", "", http.StatusBadRequest},
 		{"GET", "/v1/invoices/payjp:ch_1", "org1", "", http.StatusOK},
 		{"GET", "/v1/invoices/payjp:ch_2", "org1", "", http.StatusNotFound},
 		{"POST", "/v1/invoices/payjp:ch_2/document", "org1", doc, http.StatusNotFound},

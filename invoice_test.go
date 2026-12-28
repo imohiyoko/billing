@@ -287,12 +287,12 @@ func TestDescriptionIsThePlanAtPayment(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{"payjp:ch_old": "<td>Pro</td>", "payjp:ch_new": "<td>Max</td>"} {
-		if d, err := svc.InvoiceDocument(ctx, nil, id, "x", "使わない"); err != nil || !strings.Contains(d.HTML, want) {
+		if d, err := svc.InvoiceDocument(ctx, nil, id, "x", ""); err != nil || !strings.Contains(d.HTML, want) {
 			t.Errorf("%s: no %s (%v)", id, want, err)
 		}
 	}
 
-	// 終わった契約しか見ていないと、プランが分からない。内容を渡せば書類にでき、その内容で固定する
+	// 終わった契約しか見ていないと、プランが分からない。内容を渡せば書類にでき、次からもその内容になる。訂正もできる
 	if err := svc.Apply(ctx, billing.Snapshot{Provider: "payjp", EventID: "e3", OccurredAt: change, SubscriptionID: "sub_gone", PriceID: "q",
 		State: billing.SubEnded, Metadata: map[string]string{"org_id": "org_1"}}); err != nil {
 		t.Fatal(err)
@@ -303,37 +303,66 @@ func TestDescriptionIsThePlanAtPayment(t *testing.T) {
 	if _, err := svc.InvoiceDocument(ctx, nil, "payjp:ch_gone", "x", ""); !errors.Is(err, billing.ErrNoDescription) {
 		t.Fatalf("unknown plan: %v", err)
 	}
-	for _, desc := range []string{"利用料", "別の内容"} {
-		if d, err := svc.InvoiceDocument(ctx, nil, "payjp:ch_gone", "x", desc); err != nil || !strings.Contains(d.HTML, "<td>利用料</td>") {
-			t.Fatalf("description %q: %v", desc, err)
+	for _, c := range [][2]string{{"利用料", "利用料"}, {"", "利用料"}, {"利用料（訂正）", "利用料（訂正）"}, {"", "利用料（訂正）"}} {
+		if d, err := svc.InvoiceDocument(ctx, nil, "payjp:ch_gone", "x", c[0]); err != nil || !strings.Contains(d.HTML, "<td>"+c[1]+"</td>") {
+			t.Fatalf("description %q: %v", c[0], err)
 		}
 	}
 }
 
-type stripeLister []billing.InvoiceSnapshot
+type planLister []billing.Snapshot
 
-func (stripeLister) Name() string { return "stripe" }
-func (l stripeLister) ListInvoices(_ context.Context, _ time.Time, fn func(billing.InvoiceSnapshot, error)) error {
+func (planLister) Name() string { return "payjp" }
+func (l planLister) ListSubscriptions(_ context.Context, fn func(billing.Snapshot, error)) error {
 	for _, s := range l {
 		fn(s, nil)
 	}
 	return nil
 }
 
-// 元の請求書が無い返金の書類は、Webhook では再送させ、突き合わせでは顧客で相手を決めるか、関係ないものとして記録しない。
-func TestCreditNoteWithoutOriginal(t *testing.T) {
+// プランの変更を突き合わせで知ったときは、いつ変わったか分からないので、その間の支払いの内容を決めつけない。
+func TestPlanChangeFoundByReconcile(t *testing.T) {
+	svc := invoiceService(t, qualified())
+	svc.Catalog, _ = billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"p","plan":"pro"},
+		{"provider":"payjp","price":"q","plan":"max"}]}`))
+	if rep, err := svc.ReconcileProvider(context.Background(), planLister{{SubscriptionID: "sub_1", PriceID: "q", State: billing.SubActive}}); err != nil || rep.Fixed != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	sub, _, _ := svc.Store.Subscription(context.Background(), "payjp:sub_1")
+	found := svc.Now()
+	for _, c := range []struct {
+		at   time.Time
+		want string
+	}{{day.AddDate(0, 0, -1), ""}, {day, "pro"}, {day.AddDate(0, 0, 1), ""}, {found, "max"}} {
+		if got, ok := sub.PlanAt(c.at); got != c.want || ok != (c.want != "") {
+			t.Errorf("plan at %s = %q %v, want %q", c.at, got, ok, c.want)
+		}
+	}
+}
+
+// 発行をやめた後も、発行済みの請求書の返金には書類を出す。
+func TestRefundAfterIssuingStops(t *testing.T) {
+	svc := invoiceService(t, qualified())
+	apply(t, svc, charge(0, day, time.Time{}), true)
+	svc.Issuer = nil
+	r := day.AddDate(0, 0, 1)
+	apply(t, svc, charge(1100, r, r), true)
+	if c := mustInvoice(t, svc, "payjp:ch_1:refund:1100"); c.Tax != 100 || c.RegistrationNumber != "T1234567890123" {
+		t.Fatalf("credit = %+v", c)
+	}
+}
+
+// billing と関係ない請求書や返金の書類では、決済サービスに再送させ続けない。元の請求書が記録に無くても、顧客が分かれば記録する。
+func TestForeignInvoices(t *testing.T) {
 	svc := invoiceService(t, nil)
-	known := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "cn_1", OccurredAt: day, Kind: billing.InvoiceCredit, OriginalID: "in_old",
-		CustomerID: "cus_1", Status: billing.InvoiceIssued, Currency: "jpy", Total: 1, IssuedAt: day}
-	if _, err := svc.ApplyInvoice(context.Background(), known); !errors.Is(err, billing.ErrUnknownOriginal) {
-		t.Fatalf("webhook: %v", err)
-	}
-	other := known
-	other.ProviderID, other.CustomerID = "cn_2", "cus_other"
-	rep, err := svc.ReconcileInvoices(context.Background(), stripeLister{known, other})
-	if err != nil || rep.Fixed != 1 || len(rep.Errors) != 0 {
-		t.Fatalf("reconcile: %+v %v", rep, err)
-	}
+	inv := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "in_x", OccurredAt: day, Kind: billing.InvoiceBill, SubscriptionID: "sub_x",
+		Metadata: map[string]string{}, Status: billing.InvoicePaid, Currency: "jpy", Total: 1, IssuedAt: day}
+	apply(t, svc, inv, false)
+	credit := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "cn_1", OccurredAt: day, Kind: billing.InvoiceCredit, OriginalID: "in_x",
+		CustomerID: "cus_other", Status: billing.InvoiceIssued, Currency: "jpy", Total: 1, IssuedAt: day}
+	apply(t, svc, credit, false)
+	credit.CustomerID = "cus_1"
+	apply(t, svc, credit, true)
 	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" {
 		t.Fatalf("credit = %+v", c)
 	}

@@ -108,6 +108,9 @@ func (in invoice) snapshot() (snap billing.InvoiceSnapshot, ok bool, err error) 
 		sub = in.SubscriptionDetails
 		sub.Subscription = in.Subscription
 	}
+	if sub.Subscription != "" && sub.Metadata == nil {
+		sub.Metadata = map[string]string{} // 請求書にいつも載るので、無いのは「読めない」ではなく「空」
+	}
 	return billing.InvoiceSnapshot{Provider: Name, ProviderID: in.ID, Kind: billing.InvoiceBill, SubscriptionID: sub.Subscription,
 		CustomerID: in.Customer, Metadata: sub.Metadata, Number: in.Number, Status: status, Currency: in.Currency, Total: in.Total,
 		Taxes:    taxLines(in.TotalTaxes, in.TotalTaxAmounts),

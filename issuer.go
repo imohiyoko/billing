@@ -136,38 +136,37 @@ func formatYen(n int64) string {
 // ErrNoDescription は、支払いのときのプランが分からず、取引の内容を書けない。呼ぶ側が内容を渡せば書類にできる。
 var ErrNoDescription = errors.New("billing: the plan at the time of the payment is unknown; pass a description")
 
-// describe は billing が発行した請求書の取引の内容を決めて固定する。プランの変更のイベントは支払いより後に届くことが
-// あるので、発行したときではなく、初めて書類にするときに決める。
-func (s *Service) describe(ctx context.Context, inv Invoice, fallback string) (Invoice, error) {
+// describe は billing が発行した請求書の取引の内容を決める。呼ぶ側が渡した内容があれば、それを記録して以後も使う。
+// 無ければ、支払いのときのプランの名前にする。プランの変更のイベントは支払いより後に届くことがあるので、こちらは記録しない。
+func (s *Service) describe(ctx context.Context, inv Invoice, given string) (Invoice, error) {
+	if given = strings.TrimSpace(given); given != "" && given != inv.Description {
+		err := s.Store.UpdateInvoice(ctx, inv.ID, func(cur Invoice, found bool) ([]Invoice, error) {
+			if !found {
+				return nil, fmt.Errorf("%w: invoice %s", ErrNotFound, inv.ID)
+			}
+			cur.Description = given
+			inv = cur
+			return []Invoice{cur}, nil
+		})
+		return inv, err
+	}
 	if inv.Description != "" {
 		return inv, nil
 	}
-	text := strings.TrimSpace(fallback)
 	sub, _, err := s.Store.Subscription(ctx, inv.SubscriptionID)
 	if err != nil {
 		return inv, err
 	}
-	if planID, ok := sub.PlanAt(inv.IssuedAt); ok {
-		text = s.planName(planID)
-	}
-	if text == "" {
+	planID, ok := sub.PlanAt(inv.IssuedAt)
+	if !ok {
 		return inv, fmt.Errorf("%w (invoice %s)", ErrNoDescription, inv.ID)
 	}
-	err = s.Store.UpdateInvoice(ctx, inv.ID, func(cur Invoice, found bool) ([]Invoice, error) {
-		if !found {
-			return nil, fmt.Errorf("%w: invoice %s", ErrNotFound, inv.ID)
-		}
-		if cur.Description == "" {
-			cur.Description = text
-		}
-		inv = cur
-		return []Invoice{cur}, nil
-	})
-	return inv, err
+	inv.Description = s.planName(planID)
+	return inv, nil
 }
 
 // InvoiceDocument は請求書 id の書類を返す。billing が発行した書類には宛名 recipient が要る
-// （billing は名前を持たないので、呼ぶ側が渡す。記録もしない）。description は、取引の内容が分からないときだけ使う。
+// （billing は名前を持たないので、呼ぶ側が渡す。記録もしない）。description は取引の内容で、空なら支払いのときのプランの名前にする。
 func (s *Service) InvoiceDocument(ctx context.Context, providers map[string]Provider, id, recipient, description string) (InvoiceDocument, error) {
 	inv, ok, err := s.Store.Invoice(ctx, id)
 	if err != nil {
