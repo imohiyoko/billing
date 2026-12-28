@@ -89,7 +89,7 @@ func TestUsageCountsCallers(t *testing.T) {
 // 重要度の表に、すべての API の操作がある。
 func TestSensitivityCoversRoutes(t *testing.T) {
 	for _, op := range []string{"POST /v1/checkout", "POST /v1/portal", "GET /v1/invoices", "GET /v1/invoices/{id}",
-		"POST /v1/invoices/{id}/document"} {
+		"POST /v1/invoices/{id}/document", "POST /v1/usage", "GET /v1/usage"} {
 		if _, ok := httpapi.Sensitivity[op]; !ok {
 			t.Errorf("%s has no sensitivity", op)
 		}

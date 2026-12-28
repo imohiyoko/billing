@@ -33,17 +33,19 @@ type terms struct {
 	PlanID       string
 	Seats        int
 	MachineSeats int
+	Meter        string // 従量の品目のメーター
 }
 
 // termsOf は契約の品目を Catalog で読む。本体（プランそのものの価格）がちょうど 1 つと、そのプランのサービスアカウントの枠の
-// 品目が多くて 1 つ、であること。枠の品目が無ければ、契約のメタデータの数（snap.MachineSeats）を使う。
+// 品目と従量の品目がそれぞれ多くて 1 つ、であること。枠の品目が無ければ、契約のメタデータの数（snap.MachineSeats）を使う。
 // 始まっていない契約と終わった契約は、価格が設定から消えていても処理できる（終えるのは記録のプランで行う）ので、そのときは
 // 誤りにせず空のプランを返す。
 func (s *Service) termsOf(snap Snapshot) (terms, error) {
 	t := terms{MachineSeats: snap.MachineSeats}
 	mc, _ := s.Catalog.(MachineCatalog)
-	var bases, machines int
-	var machinePlan string
+	uc, _ := s.Catalog.(MeterCatalog)
+	var bases, machines, usages int
+	var machinePlan, usagePlan string
 	var unknown []string
 	for _, it := range snap.Items() {
 		if plan, ok := s.Catalog.Plan(snap.Provider, it.PriceID); ok {
@@ -55,6 +57,13 @@ func (s *Service) termsOf(snap Snapshot) (terms, error) {
 			if plan, ok := mc.MachinePlan(snap.Provider, it.PriceID); ok {
 				machinePlan, t.MachineSeats = plan, it.Quantity
 				machines++
+				continue
+			}
+		}
+		if uc != nil {
+			if plan, meter, ok := uc.UsagePlan(snap.Provider, it.PriceID); ok {
+				usagePlan, t.Meter = plan, meter
+				usages++
 				continue
 			}
 		}
@@ -75,6 +84,10 @@ func (s *Service) termsOf(snap Snapshot) (terms, error) {
 		return t, fmt.Errorf("%w: %s has %d service account items", ErrItems, snap.SubscriptionID, machines)
 	case machines == 1 && machinePlan != t.PlanID:
 		return t, fmt.Errorf("%w: %s: service account item is for plan %s, not %s", ErrItems, snap.SubscriptionID, machinePlan, t.PlanID)
+	case usages > 1:
+		return t, fmt.Errorf("%w: %s has %d usage items", ErrItems, snap.SubscriptionID, usages)
+	case usages == 1 && usagePlan != t.PlanID:
+		return t, fmt.Errorf("%w: %s: usage item is for plan %s, not %s", ErrItems, snap.SubscriptionID, usagePlan, t.PlanID)
 	}
 	return t, nil
 }
@@ -256,6 +269,7 @@ func plan(sub Subscription, snap Snapshot, t terms) (Subscription, []Op, error) 
 	sub.PlanID = planID
 	sub.Seats = t.Seats
 	sub.MachineSeats = t.MachineSeats
+	sub.Meter = t.Meter
 	sub.Status = want
 	return sub, ops, nil
 }

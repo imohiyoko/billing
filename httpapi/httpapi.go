@@ -34,6 +34,9 @@ const (
 	ScopeCheckout = "billing:checkout"
 	ScopePortal   = "billing:portal"
 	ScopeInvoices = "billing:invoices"
+	// ScopeUsage は使用量を報告する（請求の額が動く）。サービスの側の呼び出し元にだけ許す
+	ScopeUsage     = "billing:usage"
+	ScopeUsageRead = "billing:usage.read"
 )
 
 // Caller は API の呼び出し元。
@@ -91,7 +94,7 @@ func (k staticKey) Authenticate(_ context.Context, token string) (Caller, error)
 // maxBody は Webhook の本文の上限。
 const maxBody = 1 << 20
 
-// Handler は POST /webhooks/{provider}、GET /healthz、購入の入り口と請求書の API（/v1/...）を受ける。
+// Handler は POST /webhooks/{provider}、GET /healthz、購入の入り口・請求書・使用量の API（/v1/...）を受ける。
 func Handler(svc *billing.Service, providers []billing.Provider, opts Options) http.Handler {
 	logger := opts.Logger
 	if logger == nil {
@@ -164,6 +167,8 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 		mux.HandleFunc("GET /v1/invoices", api.auth(ScopeInvoices, api.invoices))
 		mux.HandleFunc("GET /v1/invoices/{id}", api.auth(ScopeInvoices, api.invoice))
 		mux.HandleFunc("POST /v1/invoices/{id}/document", api.auth(ScopeInvoices, api.invoiceDocument))
+		mux.HandleFunc("POST /v1/usage", api.auth(ScopeUsage, api.recordUsage))
+		mux.HandleFunc("GET /v1/usage", api.auth(ScopeUsageRead, api.readUsage))
 	}
 	return mux
 }

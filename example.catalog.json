@@ -2,7 +2,12 @@
   "prices": [
     { "provider": "stripe", "price": "price_REPLACE_ME", "plan": "pln_REPLACE_ME" },
     { "provider": "stripe", "price": "price_SERVICE_ACCOUNTS_REPLACE_ME", "plan": "pln_REPLACE_ME", "role": "machine_seats" },
+    { "provider": "stripe", "price": "price_USAGE_REPLACE_ME", "plan": "pln_REPLACE_ME", "role": "usage", "meter": "METER_EVENT_NAME_REPLACE_ME" },
     { "provider": "payjp", "price": "pln_REPLACE_ME", "plan": "pln_REPLACE_ME" }
+  ],
+  "operations": [
+    { "operation": "docs.search", "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 1 },
+    { "operation": "docs.agent.run", "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 50 }
   ],
   "plans": [
     { "plan": "pln_REPLACE_ME", "name": "REPLACE_ME" }

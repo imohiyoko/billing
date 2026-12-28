@@ -6,7 +6,7 @@
 - 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
 - 営業側（CRM）: 署名付きの汎用 Webhook、送らない
 
-> 実験段階。契約の状態の反映・購入の入り口・[突き合わせ](#突き合わせ)・[請求書と税](#請求書と税)まではある。返金の操作は決済サービスの画面で行う。
+> 実験段階。契約の状態の反映・購入の入り口・[突き合わせ](#突き合わせ)・[請求書と税](#請求書と税)・[従量課金](#従量課金)まではある。返金の操作は決済サービスの画面で行う。
 > 本番で使う前に、使う決済サービスのテスト環境で、購入から解約までを通して確かめること。
 
 ## 役割
@@ -40,7 +40,8 @@
 
 ### 決済サービスごとの注意
 
-- **Stripe**: 契約の品目は、プランの品目と、追加のサービスアカウントの枠の品目の 2 つまで（下の「サービスアカウントの枠」）。
+- **Stripe**: 契約の品目は、プランの品目、追加のサービスアカウントの枠の品目（下の「サービスアカウントの枠」）、従量の品目
+  （下の「従量課金」）の 3 つまで。
   再試行が尽きたときの扱いは、Stripe の設定で「未払い（unpaid）にする」を選ぶ
   （「解約する」だと一時停止を飛ばしてすぐ終わる）。購入の入り口で、契約のメタデータに `org_id`（と必要なら
   `payer_org_id`）を書く。
@@ -63,6 +64,59 @@ iam はサービスアカウントを人のシートと別の枠で数える（i
 
 契約の品目のうち、プランの価格がちょうど 1 つ、そのプランの枠の価格が多くて 1 つであること（違えば反映しない）。
 減らすのを次の更新日にするには、Stripe の設定で日割りせず期間の終わりに変える（人のシートと同じ）。
+
+### 従量課金
+
+API の呼び出しなど、使った量で請求する。対応する決済サービスは Stripe だけ（PAY.JP の API v1 には従量の課金が無い）。
+
+```
+連携先 ──POST /v1/usage──▶ 操作の重みで単位数に直して記録 ──1 分ごとに合計──▶ Stripe のメーター ──▶ Stripe の請求書
+```
+
+操作によって費用が違う（内部でエージェントを呼ぶ API は重い）ので、呼び出し 1 回を 1 と数えず、操作ごとに重み（`units`、
+1 以上の整数）を決める。重みは価格とプランの対応に書く。
+
+```json
+{"prices": [
+  {"provider": "stripe", "price": "price_pro", "plan": "pln_pro"},
+  {"provider": "stripe", "price": "price_pro_units", "plan": "pln_pro", "role": "usage", "meter": "docs_units"}
+ ],
+ "operations": [
+  {"operation": "docs.search", "meter": "docs_units", "units": 1},
+  {"operation": "docs.agent.run", "meter": "docs_units", "units": 50}
+ ]}
+```
+
+- 1 単位の値段、無料で使える分、使うほど安くする段階は、Stripe の価格で決める（無料分は段階料金の最初の段を 0 円にする）。
+- 契約にはプランの品目がちょうど 1 つ要る。使った分だけを請求するプランでも、0 円の価格をプランの品目にする。
+- 単位数は受け取ったときの重みで決まる。重みを後で変えても（設定を変えて起動し直す）、記録した分は変わらない。
+- 使った量を理由に利用を止めることはしない。止めるなら、連携先が `GET /v1/usage` を見て決める。
+
+#### Stripe の用意
+
+1. メーターを作る。イベント名（`event_name`）を `meter` に書く。集計は合計（`sum`）、イベントは生のまま（事前集計にしない）、
+   ペイロードのキーは既定のまま。合わないメーターには送らず、直るまで手元に溜めてログに出す。
+2. そのメーターで従量の価格（`usage_type=metered`）を作り、`role: usage` で書く。[購入の入り口](#購入の入り口の-api)で作る決済画面には、
+   プランの従量の価格が自動で入る。すでにある契約には、Stripe の画面で品目を足す。
+3. `STRIPE_SECRET_KEY` を設定する（無いと起動しない）。制限付きキーには、メーターの読み取りとメーターイベントの書き込みを足す。
+4. `v1.billing.meter.error_report_triggered` と `v1.billing.meter.no_meter_found` の通知を Stripe で受けられるようにする。Stripe は報告を後から
+   検査し、だめだったものをこのイベントでだけ知らせる。billing はこのイベントを読まない。
+
+> Stripe は、新しく作る従量課金には Metronome を勧めている（メーターも引き続き使える）。前払いや大口の契約が要るようになったら、
+> `billing.MeterReporter` を実装して送り先を替える。
+
+#### 気を付けること
+
+- **同じ顧客に、同じメーターの契約は 1 つだけ。** メーターは契約ではなく顧客ごとに数えるので、2 つあると使った分が両方に請求される。
+  決済画面を作るときに断り、それでもできてしまったら、1 つになるまで報告を送らずにログに出す。1 つの相手が複数の Org の分を
+  負担するなら、Org ごとのプランで別のメーターにするか、負担する相手を分ける。
+- 使用量は使ってから早めに報告する。Stripe が期間の請求書を確定するのは既定で期間の終わりの 1 時間後で、それより後に届いた分は
+  どの請求書にも載らない。余裕が要るなら Stripe の設定で延ばす（72 時間まで）。
+- 途中で即時に解約すると、日割りと最後の請求書を指定しない限り、Stripe はその期間の使用量を捨てる。期間の終わりで解約する。
+- 送った結果が分からない報告は、同じ識別子で送り直す（Stripe が重複を捨てる）。23 時間たっても分からなければ、二重に請求しないように
+  止めてログに出す（`GET /v1/usage` の `failed_units`）。Stripe のメーターと見比べて、足りなければ手で足す。
+- 誤って多く報告した分を減らす API は無い。Stripe でメーターイベントを取り消す（24 時間以内）か、返金する。
+- 使用量の記録は消さない。量が多いなら、連携先で操作ごとに回数をまとめてから報告する（`quantity`）。
 
 ### 顧客と外部の ID
 
@@ -187,9 +241,9 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 - 固定の鍵（`BILLING_API_KEY`）: すべての API とすべての Org を扱える。iam などの認可サーバーが無い構成向け。
 - トークン（`BILLING_INTROSPECTION_URL`）: 認可サーバーのイントロスペクションで確かめる。`aud` に
   `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`/v1/portal` は
-  `billing:portal`、`/v1/invoices` は `billing:invoices`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
+  `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
   トークンは受けない。
-  iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`・`billing:invoices`）、呼び出す側のサービスアカウントに
+  iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`・`billing:invoices`・`billing:usage`・`billing:usage.read`）、呼び出す側のサービスアカウントに
   `resource` を付けてトークンを出させる。イントロスペクションには billing 用の機密の連携先を使い、リソースの
   `introspection_clients` に載せる。
 
@@ -241,6 +295,28 @@ POST /v1/invoices/{id}/document
 - `recipient` は billing が発行した書類だけに要る。敬称も含めてそのまま宛名になる。
 - `description` は、取引の内容が分からない書類だけに使う。
 
+### 使用量の API
+
+認証は購入の入り口の API と同じ。`billing:usage` は請求の額を動かすので、API を提供する側のサービスにだけ許し、顧客には許さない。
+
+```http
+POST /v1/usage
+{"events": [
+  {"event_id": "req_01...", "org_id": "org_1", "operation": "docs.agent.run", "quantity": 1, "occurred_at": "2026-12-28T10:00:00Z"}]}
+→ {"results": [{"event_id": "req_01...", "status": "recorded", "units": 50}]}
+
+GET /v1/usage?org_id=org_1&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z
+→ {"org_id": "org_1", "from": "...", "to": "...", "meters": [{"meter": "docs_units", "units": 50, "sent_units": 50, "failed_units": 0,
+     "operations": [{"operation": "docs.agent.run", "quantity": 1, "units": 50}]}]}
+```
+
+- 1 回に 100 件（本文は 64 KiB）まで。`quantity`（回数）は省くと 1、`occurred_at` は省くと受け取った時刻。
+- `event_id` は呼び出しごとに決まる値にする。同じ Org の同じ `event_id` は 1 回だけ数えるので、失敗したら同じ内容で送り直してよい。
+- `status` は `recorded`・`duplicate`（もう数えてある）・`rejected`（数えていない）。`rejected` の `reason` は `unknown_operation`（重みが
+  設定に無い）・`no_subscription`（Org に従量の価格の付いた契約が無い）・`too_old`（34 日より前）・`in_future`。直してから同じ `event_id` で
+  送り直せる。形の誤りがあれば `400` で、1 件も数えない。
+- `GET` は `from` 以後、`to` より前に使った分の合計。`sent_units` は Stripe に送り終えた分、`failed_units` は送れずに人が見る必要がある分。
+
 ### 呼び出しのまとめと使い方の変化の検知
 
 `BILLING_USAGE` を付けると、購入の入り口の API の呼び出しを、呼び出し元・操作・連携先・UA の種類・接続元の範囲ごとに
@@ -275,6 +351,7 @@ Webhook の取りこぼしや反映の失敗で生まれたずれを、`BILLING_
 - 営業側: `billing.CRM`（`Notify`）を実装して `crm/<名前>` に置く。
 - 反映先: `billing.Sink`（`Apply`）を実装して `sink/<名前>` に置く。同じ操作を何度受けても結果が同じになるようにし、
   やり直しても直らない失敗は `billing.Permanent` で包んで返す。
+- 従量課金: 使用量の送り先は `billing.MeterReporter` を実装し、`cmd/billing/metering.go` で選べるようにする。
 - 突き合わせ: 決済サービスは `billing.SubscriptionLister`、反映先は `billing.SinkReader` を実装すると対象になる。
 - 請求書: 決済サービスは `billing.InvoiceProvider`（Webhook）と `billing.InvoiceLister`（突き合わせ）を実装する。書類を出せるなら
   `billing.InvoiceLinker` を、出せないなら支払いを `Unissued` で渡し、`billing.RefundHistorian` を実装する。

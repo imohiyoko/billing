@@ -119,7 +119,7 @@ func (s *Service) reconcileSnapshot(ctx context.Context, snap Snapshot, at time.
 			return false, err
 		}
 		if len(ops) == 0 && next.Status == rec.Status && next.PlanID == rec.PlanID && next.Seats == rec.Seats &&
-			next.MachineSeats == rec.MachineSeats && sameTime(next.EndsAt, rec.EndsAt) {
+			next.MachineSeats == rec.MachineSeats && next.Meter == rec.Meter && sameTime(next.EndsAt, rec.EndsAt) {
 			return false, nil // 記録と同じ
 		}
 	}

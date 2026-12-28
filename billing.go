@@ -37,7 +37,7 @@ type Snapshot struct {
 	SubscriptionID string // 決済サービスの契約 ID
 	CustomerID     string // 決済サービスの顧客 ID
 	// PriceID と Quantity は契約の品目の 1 つ目（決済サービスの価格・プランの ID と数量）、Extra は 2 つ目以降。
-	// どれが本体（プラン。数量はシート数）で、どれが追加のサービスアカウント（数量は買い足した枠の数）かは、本体
+	// どれが本体（プラン。数量はシート数）で、どれが追加のサービスアカウント（数量は買い足した枠の数）や従量の品目かは、本体
 	// （Service）が Catalog で決める。決済サービスは品目の並びを決めないので、1 つ目が本体とは限らない。
 	PriceID  string
 	Quantity int // シート数。シート制でなければ 0
@@ -80,6 +80,7 @@ type Capabilities struct {
 	Retry     bool // 支払いの失敗を自動で再試行する
 	Invoices  bool // 請求書を出せる
 	Tax       bool // 税を計算できる
+	Metered   bool // 使った量で請求できる
 }
 
 // Provider は決済サービスのアダプタ。
@@ -166,7 +167,8 @@ type Subscription struct {
 	PayerOrgID   string
 	PlanID       string
 	Seats        int
-	MachineSeats int // 買い足したサービスアカウントの枠の数
+	MachineSeats int    // 買い足したサービスアカウントの枠の数
+	Meter        string // 従量の価格のメーター。従量の品目が無ければ空
 	Status       Status
 	EndsAt       *time.Time // 解約済みで、この時刻に終える
 	LastEventAt  time.Time  // 反映した最新のスナップショットの時刻

@@ -106,8 +106,8 @@ func TestRejectsBadSignatures(t *testing.T) {
 	}
 }
 
-// 品目は本体と追加のサービスアカウントの枠の 2 つまで。2 つ目以降は Extra に入る。
-func TestParseTwoItems(t *testing.T) {
+// 品目は本体・追加のサービスアカウントの枠・従量の 3 つまで。2 つ目以降は Extra に入る。
+func TestParseItems(t *testing.T) {
 	two := `{"id":"evt_2","type":"customer.subscription.updated","created":1798329600,
  "data":{"object":{"id":"sub_1","customer":"cus_1","status":"active","metadata":{"org_id":"org_1"},
  "items":{"data":[{"quantity":2,"price":{"id":"price_sa"}},{"quantity":5,"price":{"id":"price_pro"}}]}}}}`
@@ -119,9 +119,20 @@ func TestParseTwoItems(t *testing.T) {
 	if s.PriceID != "price_sa" || s.Quantity != 2 || len(s.Extra) != 1 || s.Extra[0] != (billing.Item{PriceID: "price_pro", Quantity: 5}) {
 		t.Fatalf("snapshot = %+v", s)
 	}
-	three := `{"id":"evt_3","type":"customer.subscription.updated","created":1798329600,
- "data":{"object":{"id":"sub_1","status":"active","items":{"data":[{"price":{"id":"a"}},{"price":{"id":"b"}},{"price":{"id":"c"}}]}}}}`
-	if _, err := parse(t, sign("whsec_test", now, three), three); err == nil {
-		t.Fatal("three items accepted")
+	items := func(prices string) string {
+		return `{"id":"evt_3","type":"customer.subscription.updated","created":1798329600,
+ "data":{"object":{"id":"sub_1","status":"active","items":{"data":[` + prices + `]}}}}`
+	}
+	// 従量の品目には数量が無い
+	three := items(`{"quantity":1,"price":{"id":"a"}},{"quantity":2,"price":{"id":"b"}},{"price":{"id":"c"}}`)
+	snaps, err = parse(t, sign("whsec_test", now, three), three)
+	if err != nil || len(snaps[0].Extra) != 2 || snaps[0].Extra[1] != (billing.Item{PriceID: "c"}) {
+		t.Fatalf("three items: %+v %v", snaps, err)
+	}
+	for _, bad := range []string{"", `{"price":{"id":"a"}},{"price":{"id":"b"}},{"price":{"id":"c"}},{"price":{"id":"d"}}`} {
+		body := items(bad)
+		if _, err := parse(t, sign("whsec_test", now, body), body); err == nil {
+			t.Errorf("items [%s] accepted", bad)
+		}
 	}
 }

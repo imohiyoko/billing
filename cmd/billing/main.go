@@ -48,6 +48,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	meters, err := meterReporters(catalog, cfg.providers)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -65,6 +69,9 @@ func run(logger *slog.Logger) error {
 	}
 	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, CRM: cfg.crm, Issuer: cfg.issuer, Logger: logger}
 	go loop(ctx, svc, logger)
+	if len(meters) > 0 {
+		go meterLoop(ctx, svc, meters, logger)
+	}
 	if cfg.reconcileEvery > 0 {
 		go reconcileLoop(ctx, svc, cfg, logger)
 	}
