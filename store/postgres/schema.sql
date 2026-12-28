@@ -110,5 +110,42 @@ create table if not exists billing_meter_events (
     report_id       text references billing_meter_reports (id), -- 入れた報告。まだなら null
     primary key (org_id, event_id)
 );
-create index if not exists billing_meter_events_unreported on billing_meter_events (occurred_at) where report_id is null;
 create index if not exists billing_meter_events_org on billing_meter_events (org_id, occurred_at);
+
+-- 前払いのクレジット（まとまりごとの残高）。買ったもの（paid）と無償のもの（free、included）は kind で分ける
+create table if not exists billing_credit_lots (
+    id              text collate "C" primary key,
+    org_id          text not null,
+    payer_org_id    text not null,             -- 払った相手。プランの無料分では空
+    kind            text not null check (kind in ('paid', 'free', 'included')),
+    meter           text not null,
+    subscription_id text not null,             -- プランの無料分の元の契約。買ったものでは空
+    units           bigint not null,
+    used            bigint not null default 0,
+    revoked         bigint not null default 0, -- 返金で取り消した分
+    revoked_at      timestamptz,
+    amount          bigint not null,           -- 払った額（税込み、通貨の最小単位）
+    currency        text not null,
+    starts_at       timestamptz not null,
+    expires_at      timestamptz not null,
+    created_at      timestamptz not null
+);
+create index if not exists billing_credit_lots_org on billing_credit_lots (org_id, expires_at);
+
+-- 使用量に充てたクレジット。過去のある時点の残高は、ここから計算できる
+create table if not exists billing_credit_uses (
+    lot_id   text collate "C" not null references billing_credit_lots (id),
+    org_id   text not null,
+    event_id text not null,
+    units    bigint not null,
+    used_at  timestamptz not null,
+    primary key (lot_id, org_id, event_id)
+);
+
+create index if not exists billing_subscriptions_org on billing_subscriptions (org_id);
+
+-- 使用量のうちクレジットで払った分（後から足した列）。subscription_id が空の使用量は、後払いにできないもの
+alter table billing_meter_events add column if not exists credit_units bigint not null default 0;
+drop index if exists billing_meter_events_unreported;
+create index if not exists billing_meter_events_postpaid on billing_meter_events (occurred_at)
+    where report_id is null and subscription_id <> '' and units > credit_units;

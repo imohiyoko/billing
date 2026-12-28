@@ -11,6 +11,7 @@ import (
 
 type meterEvent struct {
 	billing.MeterEvent
+	credit int64        // クレジットで払った単位数
 	report *meterReport // まだまとめていなければ nil
 }
 
@@ -36,20 +37,28 @@ func (s *Store) MeterSubscriptions(_ context.Context, f billing.MeterSubscriptio
 	return out, nil
 }
 
-func (s *Store) AddMeterEvents(_ context.Context, evs []billing.MeterEvent) ([]bool, error) {
+func (s *Store) AddMeterEvents(_ context.Context, evs []billing.MeterEvent) ([]billing.MeterEventResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	added := make([]bool, len(evs))
+	out := make([]billing.MeterEventResult, len(evs))
+	lots := make([]*billing.CreditLot, 0, len(s.credits))
+	for _, l := range s.credits {
+		lots = append(lots, l)
+	}
 	for i, e := range evs {
 		k := [2]string{e.OrgID, e.EventID}
 		if s.meterSeen[k] {
 			continue
 		}
 		s.meterSeen[k] = true
-		s.meterEvents = append(s.meterEvents, &meterEvent{MeterEvent: e})
-		added[i] = true
+		var credit int64
+		for _, u := range billing.AllocateCredits(lots, e) {
+			credit += u.Units
+		}
+		s.meterEvents = append(s.meterEvents, &meterEvent{MeterEvent: e, credit: credit})
+		out[i] = billing.MeterEventResult{Added: true, CreditUnits: credit}
 	}
-	return added, nil
+	return out, nil
 }
 
 func (s *Store) BuildMeterReports(_ context.Context, before time.Time) error {
@@ -61,7 +70,7 @@ func (s *Store) BuildMeterReports(_ context.Context, before time.Time) error {
 	}
 	made := map[key]*meterReport{}
 	for _, e := range s.meterEvents {
-		if e.report != nil || !e.OccurredAt.Before(before) {
+		if e.report != nil || !e.OccurredAt.Before(before) || e.SubscriptionID == "" || e.Units == e.credit {
 			continue
 		}
 		k := key{e.SubscriptionID, e.Meter, e.OccurredAt.Truncate(time.Minute).Unix()}
@@ -72,7 +81,7 @@ func (s *Store) BuildMeterReports(_ context.Context, before time.Time) error {
 			made[k] = r
 			s.meterReports = append(s.meterReports, r)
 		}
-		r.Units += e.Units
+		r.Units += e.Units - e.credit
 		if e.OccurredAt.After(r.OccurredAt) {
 			r.OccurredAt = e.OccurredAt
 		}
@@ -131,12 +140,16 @@ func (s *Store) MeterTotals(_ context.Context, f billing.MeterTotalFilter) ([]bi
 		}
 		t.Quantity += e.Quantity
 		t.Units += e.Units
+		t.CreditUnits += e.credit
+		if e.SubscriptionID == "" {
+			t.UncoveredUnits += e.Units - e.credit
+		}
 		if e.report != nil {
 			switch e.report.state {
 			case billing.ReportSent:
-				t.SentUnits += e.Units
+				t.SentUnits += e.Units - e.credit
 			case billing.ReportDead:
-				t.DeadUnits += e.Units
+				t.DeadUnits += e.Units - e.credit
 			}
 		}
 	}

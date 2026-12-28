@@ -6,7 +6,7 @@
 - 反映先: [iam](https://github.com/imohiyoko/iam) の利用権の管理 API、署名付きの汎用 Webhook、反映しない
 - 営業側（CRM）: 署名付きの汎用 Webhook、送らない
 
-> 実験段階。契約の状態の反映・購入の入り口・[突き合わせ](#突き合わせ)・[請求書と税](#請求書と税)・[従量課金](#従量課金)まではある。返金の操作は決済サービスの画面で行う。
+> 実験段階。契約の状態の反映・購入の入り口・[突き合わせ](#突き合わせ)・[請求書と税](#請求書と税)・[従量課金](#従量課金)・[前払いのクレジット](#前払いのクレジット)まではある。返金の操作は決済サービスの画面で行う。
 > 本番で使う前に、使う決済サービスのテスト環境で、購入から解約までを通して確かめること。
 
 ## 役割
@@ -90,7 +90,8 @@ API の呼び出しなど、使った量で請求する。対応する決済サ�
 - 1 単位の値段、無料で使える分、使うほど安くする段階は、Stripe の価格で決める（無料分は段階料金の最初の段を 0 円にする）。
 - 契約にはプランの品目がちょうど 1 つ要る。使った分だけを請求するプランでも、0 円の価格をプランの品目にする。
 - 単位数は受け取ったときの重みで決まる。重みを後で変えても（設定を変えて起動し直す）、記録した分は変わらない。
-- 使った量を理由に利用を止めることはしない。止めるなら、連携先が `GET /v1/usage` を見て決める。
+- 前払いのクレジットがあれば先に使い、足りない分だけを Stripe に送る（[前払いのクレジット](#前払いのクレジット)）。
+- billing は利用を止めない。残高が無いときに止めるなら、連携先が [`GET /v1/credits`](#クレジットの-api) の `allowed` を見て止める。
 
 #### Stripe の用意
 
@@ -102,7 +103,7 @@ API の呼び出しなど、使った量で請求する。対応する決済サ�
 4. `v1.billing.meter.error_report_triggered` と `v1.billing.meter.no_meter_found` の通知を Stripe で受けられるようにする。Stripe は報告を後から
    検査し、だめだったものをこのイベントでだけ知らせる。billing はこのイベントを読まない。
 
-> Stripe は、新しく作る従量課金には Metronome を勧めている（メーターも引き続き使える）。前払いや大口の契約が要るようになったら、
+> Stripe は、新しく作る従量課金には Metronome を勧めている（メーターも引き続き使える）。大口の契約が要るようになったら、
 > `billing.MeterReporter` を実装して送り先を替える。
 
 #### 気を付けること
@@ -117,6 +118,68 @@ API の呼び出しなど、使った量で請求する。対応する決済サ�
   止めてログに出す（`GET /v1/usage` の `failed_units`）。Stripe のメーターと見比べて、足りなければ手で足す。
 - 誤って多く報告した分を減らす API は無い。Stripe でメーターイベントを取り消す（24 時間以内）か、返金する。
 - 使用量の記録は消さない。量が多いなら、連携先で操作ごとに回数をまとめてから報告する（`quantity`）。
+
+### 前払いのクレジット
+
+使う分を先に買ってもらう。クレジットは従量課金と同じ単位（操作の重みの合計）で持ち、使用量を受け取ったときに残高から引く。
+使った分の払い方は、残高と契約の組み合わせで決まる。
+
+| 払い方 | 契約の従量の品目 | クレジット | 足りないとき |
+| --- | --- | --- | --- |
+| 後払いだけ | あり | 買わない | すべて後払い |
+| 前払いと、足りない分の後払い | あり | 買う | 足りない分を後払い |
+| 前払いだけ | なし（購入のときに `"usage": "prepaid"`） | 買う | `allowed` が `false` になる。連携先が止める |
+
+前払いだけなら、プランの契約が無くても使える。後から切り替えるには、Stripe の画面で契約に従量の品目を足すか外す。
+
+クレジットの商品と、プランごとの無料のクレジット・割引は、価格とプランの対応に書く。
+
+```json
+{"credits": [
+  {"credit": "docs_10k", "provider": "stripe", "price": "price_docs_10k", "meter": "docs_units", "units": 10000, "valid_days": 180}
+ ],
+ "plans": [
+  {"plan": "pln_pro", "name": "Pro プラン",
+   "monthly_credits": [{"meter": "docs_units", "units": 1000}],
+   "credit_coupons": [{"provider": "stripe", "coupon": "PRO10"}]}
+ ]}
+```
+
+- `credits`: 買えるクレジット。`price` は Stripe の 1 回払いの価格、`units` は 1 個で付く単位数、`valid_days` は買ってから使える日数
+  （省くと 180）。買う画面を開いた後で設定を変えても、開いたときの内容で付く。
+- `monthly_credits`: プランに毎月付く無料のクレジット。契約が始まった日から 1 か月ごとに付け直し、余りは持ち越さない。
+  月の途中で多いプランに変えると差の分だけ増え、少ないプランに変えても、その月は減らない。無料分を Stripe の段階料金の
+  0 円の段でも付けると、二重に無料になる。どちらか一方にする。
+- `credit_coupons`: そのプランの契約がある Org がクレジットを買うときに使う、Stripe のクーポン。後払いの単価をプランごとに
+  変えるには、プランごとに別の従量の価格を作る。
+- 期限の近いものから使い、同じ期限なら無料のものを先に使う。買う前に使った分には充てない。
+- 残高が足りないまま使った分は、後払いの契約が無ければ請求せず、次に買ったクレジットからも引かない（`uncovered_units` に出る）。
+  使用量を後から報告するので、残高を少し超えることはある。
+- 返金は Stripe の画面で行う。返した額の割合だけクレジットを取り消す（使った分は取り戻せない）。異議申し立て（チャージバック）では
+  取り消さないので、Stripe の通知を見て人が決める。
+
+#### Stripe の用意
+
+1. 1 回払いの価格を作り、`credits` に書く。割引するなら、割引率のクーポンも作る。
+2. Webhook のエンドポイントに `checkout.session.completed`・`checkout.session.async_payment_succeeded`・`charge.refunded` を足す。
+3. 制限付きキーに、Checkout Sessions の書き込みと、PaymentIntents・Charges の読み取りを足す（読み取りは突き合わせに使う）。
+
+購入のたびに Stripe が請求書を出し、[請求書の API](#請求書の-api) で読める。
+
+#### 法律と税
+
+**法律と税務の判断はしない。** 売り始める前に、財務局や弁護士・税理士に確かめること。
+
+- 前払いで買ったクレジットは、資金決済法の「前払式支払手段」に当たりうる。発行の日から 6 か月以内に限って使えるものは
+  [適用の対象外](https://www.s-kessai.jp/businesses/prepaid/prepaid_means_overview/)なので、既定の期限を 180 日にしている。期限の後も
+  使えるようにしたり、残高を新しい期限に移したりすると、対象外にならない（[よくある質問](https://www.s-kessai.jp/businesses/prepaid/q_and_a/)）。
+- `valid_days` を 6 か月より長くするなら、3 月末と 9 月末の未使用残高が 1,000 万円を超えたときの
+  [届出](https://lfb.mof.go.jp/kantou/kinyuu/pagekthp00400036.html)と、残高の半分以上の保全、利用者への表示が要り、
+  払い戻しは原則できなくなる。未使用残高は `billing_credit_lots` と `billing_credit_uses` から計算できる。
+- 有償と無償のクレジットは、記録でも API でも分けてある（`kind`）。画面でも分けて見せる。
+- 消費税は、[プリペイドカードなど](https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6229.htm)では、買うときは非課税で、使うときに
+  課税になる。自分のクレジットがこれに当たるかを確かめ、買うときに税を付けないなら、商品に `"untaxed": true` を書く（省くと、
+  契約と同じ税の設定を使う）。使ったときの消費税の計算は billing では行わない。
 
 ### 顧客と外部の ID
 
@@ -246,8 +309,8 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
 - 固定の鍵（`BILLING_API_KEY`）: すべての API とすべての Org を扱える。iam などの認可サーバーが無い構成向け。
 - トークン（`BILLING_INTROSPECTION_URL`）: 認可サーバーのイントロスペクションで確かめる。`aud` に
-  `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`/v1/portal` は
-  `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
+  `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`POST /v1/credits/checkout` は `billing:checkout`、`/v1/portal` は
+  `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` と `GET /v1/credits` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
   トークンは受けない。
   iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`・`billing:invoices`・`billing:usage`・`billing:usage.read`）、呼び出す側のサービスアカウントに
   `resource` を付けてトークンを出させる。イントロスペクションには billing 用の機密の連携先を使い、リソースの
@@ -268,6 +331,8 @@ POST /v1/portal
 
 `plan_id` は設定の価格とプランの対応から価格に引き直す（同じプランに価格が 2 つ以上あると使えない）。
 `machine_seats`（省けば 0）が 1 以上なら、プランの枠の価格を 2 つ目の品目にする。
+`usage` は使った分の払い方。`postpaid`（クレジットで足りない分を後払い）か `prepaid`（クレジットだけ）で、省くと、プランに
+従量の価格があれば `postpaid`。
 `org_id` と外部の ID は契約のメタデータに書かれ、Webhook で戻ってきたときに顧客と契約に付く。
 PAY.JP は API v1 にこの形の決済画面が無いので、`501 unsupported` を返す。
 
@@ -312,16 +377,38 @@ POST /v1/usage
 → {"results": [{"event_id": "req_01...", "status": "recorded", "units": 50}]}
 
 GET /v1/usage?org_id=org_1&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z
-→ {"org_id": "org_1", "from": "...", "to": "...", "meters": [{"meter": "docs_units", "units": 50, "sent_units": 50, "failed_units": 0,
+→ {"org_id": "org_1", "from": "...", "to": "...", "meters": [{"meter": "docs_units", "units": 50, "credit_units": 0, "uncovered_units": 0, "sent_units": 50, "failed_units": 0,
      "operations": [{"operation": "docs.agent.run", "quantity": 1, "units": 50}]}]}
 ```
 
 - 1 回に 100 件（本文は 64 KiB）まで。`quantity`（回数）は省くと 1、`occurred_at` は省くと受け取った時刻。
 - `event_id` は呼び出しごとに決まる値にする。同じ Org の同じ `event_id` は 1 回だけ数えるので、失敗したら同じ内容で送り直してよい。
 - `status` は `recorded`・`duplicate`（もう数えてある）・`rejected`（数えていない）。`rejected` の `reason` は `unknown_operation`（重みが
-  設定に無い）・`no_subscription`（Org に従量の価格の付いた契約が無い）・`too_old`（34 日より前）・`in_future`。直してから同じ `event_id` で
+  設定に無い）・`no_subscription`（Org に、従量の価格の付いた契約も、クレジットも無い）・`too_old`（34 日より前）・`in_future`。直してから同じ `event_id` で
   送り直せる。形の誤りがあれば `400` で、1 件も数えない。
+- クレジットで払った分は `credit_units`、クレジットが足りず後払いにもできなかった分（請求しない）は `uncovered_units` に出る。
+  `uncovered_units` が出たら、残高が無くなっている。
 - `GET` は `from` 以後、`to` より前に使った分の合計。`sent_units` は Stripe に送り終えた分、`failed_units` は送れずに人が見る必要がある分。
+
+### クレジットの API
+
+```http
+POST /v1/credits/checkout
+{"provider": "stripe", "credit": "docs_10k", "quantity": 1, "org_id": "org_1",
+ "success_url": "https://app.example/done", "cancel_url": "https://app.example/cancel"}
+→ {"url": "https://checkout.stripe.com/..."}
+
+GET /v1/credits?org_id=org_1
+→ {"org_id": "org_1", "meters": [{"meter": "docs_units", "allowed": true, "postpaid": false,
+     "remaining_units": 10400, "paid_units": 10000, "free_units": 400,
+     "credits": [{"id": "plan:...", "kind": "included", "units": 1000, "used_units": 600, "refunded_units": 0, "remaining_units": 400,
+                  "starts_at": "...", "expires_at": "..."}, ...]}]}
+```
+
+- `quantity` は 1〜1000（省くと 1）。`payer_org_id` は契約と同じで、省くと `org_id`。
+- `allowed` は、これから使う分を払えるか（残高があるか、後払いにできるか）。連携先は、重い処理の前にこれを見て止める。メーターが
+  `meters` に無ければ、残高も後払いの契約も無い。
+- `kind` は `paid`（買った）・`free`（全額の割引で買った）・`included`（プランに付く無料分）。`credits` は期限の近い順。
 
 ### 呼び出しのまとめと使い方の変化の検知
 
@@ -345,6 +432,7 @@ Webhook の取りこぼしや反映の失敗で生まれたずれを、`BILLING_
   `missing` としてログに出す（人が見る）。
 - 請求書の突き合わせ: 決済サービスの一覧（Stripe は 60 日、PAY.JP は 181 日以内）を読み、取りこぼした請求書と返金を足す。PAY.JP の
   返金の日付はイベントから読み、分からない返金は書類を作らずに `errors` としてログに出す（人が見る）。
+- クレジットの突き合わせ: `credits` があれば、60 日以内の Stripe の決済画面を読み、取りこぼした購入と返金を足す。
 - 反映先との突き合わせ: 反映先が読めるとき（`iam`）、利用権を記録に合わせる操作を積む。付いていない・止まっていない・
   席の数が違う・終えていない利用権を直す。反映先への操作が待ちの契約は、送り終えれば合うので見ない。
   ただし、反映先で人が終えた利用権は付け直さず、未払い以外の理由で人が止めた利用権は再開しない（不正利用などで先に止めることが
@@ -358,6 +446,8 @@ Webhook の取りこぼしや反映の失敗で生まれたずれを、`BILLING_
 - 反映先: `billing.Sink`（`Apply`）を実装して `sink/<名前>` に置く。同じ操作を何度受けても結果が同じになるようにし、
   やり直しても直らない失敗は `billing.Permanent` で包んで返す。
 - 従量課金: 使用量の送り先は `billing.MeterReporter` を実装し、`cmd/billing/metering.go` で選べるようにする。
+- クレジット: 決済サービスは `billing.CreditCheckoutProvider`（決済画面）・`billing.CreditProvider`（Webhook）・`billing.CreditLister`
+  （突き合わせ）を実装する。
 - 突き合わせ: 決済サービスは `billing.SubscriptionLister`、反映先は `billing.SinkReader` を実装すると対象になる。
 - 請求書: 決済サービスは `billing.InvoiceProvider`（Webhook）と `billing.InvoiceLister`（突き合わせ）を実装する。書類を出せるなら
   `billing.InvoiceLinker` を、出せないなら支払いを `Unissued` で渡し、`billing.RefundHistorian` を実装する。

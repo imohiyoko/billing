@@ -132,13 +132,8 @@ func (s *Store) Update(ctx context.Context, eventID, subID string,
 		}
 	}
 	if next.PayerOrgID != "" {
-		if _, err := tx.Exec(ctx, `insert into billing_customers (org_id) values ($1) on conflict do nothing`, next.PayerOrgID); err != nil {
+		if err := addCustomer(ctx, tx, next.PayerOrgID, next.CustomerRefs); err != nil {
 			return false, err
-		}
-		for _, r := range next.CustomerRefs {
-			if err := addRef(ctx, tx, r, billing.OwnerCustomer, next.PayerOrgID); err != nil {
-				return false, err
-			}
 		}
 	}
 	for _, op := range ops {
@@ -152,6 +147,19 @@ func (s *Store) Update(ctx context.Context, eventID, subID string,
 		}
 	}
 	return false, tx.Commit(ctx)
+}
+
+// addCustomer は顧客を無ければ作り、外部の ID を付ける。
+func addCustomer(ctx context.Context, tx pgx.Tx, orgID string, refs []billing.ExternalRef) error {
+	if _, err := tx.Exec(ctx, `insert into billing_customers (org_id) values ($1) on conflict do nothing`, orgID); err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if err := addRef(ctx, tx, r, billing.OwnerCustomer, orgID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func addRef(ctx context.Context, tx pgx.Tx, r billing.ExternalRef, ownerType, ownerID string) error {
@@ -207,6 +215,14 @@ func (s *Store) FindRef(ctx context.Context, ref billing.ExternalRef) (billing.O
 func (s *Store) Subscriptions(ctx context.Context, after string, limit int) ([]billing.Subscription, error) {
 	rows, err := s.Pool.Query(ctx, `select `+subColumns+` from billing_subscriptions where id > $1 order by id limit $2`,
 		after, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (billing.Subscription, error) { return scanSub(row) })
+}
+
+func (s *Store) OrgSubscriptions(ctx context.Context, orgID string) ([]billing.Subscription, error) {
+	rows, err := s.Pool.Query(ctx, `select `+subColumns+` from billing_subscriptions where org_id = $1 order by id collate "C"`, orgID)
 	if err != nil {
 		return nil, err
 	}

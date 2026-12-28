@@ -9,7 +9,12 @@
     { "operation": "docs.search", "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 1 },
     { "operation": "docs.agent.run", "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 50 }
   ],
+  "credits": [
+    { "credit": "docs_10k", "provider": "stripe", "price": "price_CREDITS_REPLACE_ME", "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 10000, "valid_days": 180 }
+  ],
   "plans": [
-    { "plan": "pln_REPLACE_ME", "name": "REPLACE_ME" }
+    { "plan": "pln_REPLACE_ME", "name": "REPLACE_ME",
+      "monthly_credits": [{ "meter": "METER_EVENT_NAME_REPLACE_ME", "units": 1000 }],
+      "credit_coupons": [{ "provider": "stripe", "coupon": "COUPON_REPLACE_ME" }] }
   ]
 }

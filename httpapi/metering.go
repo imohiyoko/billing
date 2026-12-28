@@ -46,14 +46,17 @@ func (a *api) recordUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 		return
 	}
 	type result struct {
-		EventID string `json:"event_id"`
-		Status  string `json:"status"`
-		Reason  string `json:"reason,omitempty"`
-		Units   int64  `json:"units,omitempty"`
+		EventID   string `json:"event_id"`
+		Status    string `json:"status"`
+		Reason    string `json:"reason,omitempty"`
+		Units     int64  `json:"units,omitempty"`
+		Credit    int64  `json:"credit_units,omitempty"`
+		Uncovered int64  `json:"uncovered_units,omitempty"`
 	}
 	out := make([]result, len(res))
 	for i, x := range res {
-		out[i] = result{EventID: x.EventID, Status: string(x.Status), Reason: x.Reason, Units: x.Units}
+		out[i] = result{EventID: x.EventID, Status: string(x.Status), Reason: x.Reason, Units: x.Units,
+			Credit: x.CreditUnits, Uncovered: x.UncoveredUnits}
 		if x.Status == billing.UsageRejected && x.Reason != billing.UsageNoSubscription {
 			a.logger.Warn("billing: usage was not counted", "caller", c.ID, "org_id", evs[i].OrgID, "event_id", x.EventID,
 				"operation", evs[i].Operation, "reason", x.Reason)
@@ -62,20 +65,27 @@ func (a *api) recordUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 	writeJSON(w, map[string]any{"results": out})
 }
 
+// orgOf は読む相手の Org を返す。Org に属する呼び出し元は、省くと自分の Org になる。
+func orgOf(w http.ResponseWriter, r *http.Request, c Caller) (string, bool) {
+	orgID := r.URL.Query().Get("org_id")
+	if orgID == "" && !c.All {
+		orgID = c.OrgID
+	}
+	if orgID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "org_id is required")
+		return "", false
+	}
+	return orgID, forOrg(w, c, orgID)
+}
+
 // readUsage は Org の使用量の合計を返す。
 func (a *api) readUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 	q := r.URL.Query()
-	f := billing.MeterTotalFilter{OrgID: q.Get("org_id")}
-	if f.OrgID == "" && !c.All {
-		f.OrgID = c.OrgID
-	}
-	if f.OrgID == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "org_id is required")
+	orgID, ok := orgOf(w, r, c)
+	if !ok {
 		return
 	}
-	if !forOrg(w, c, f.OrgID) {
-		return
-	}
+	f := billing.MeterTotalFilter{OrgID: orgID}
 	var err1, err2 error
 	f.From, err1 = time.Parse(time.RFC3339, q.Get("from"))
 	f.To, err2 = time.Parse(time.RFC3339, q.Get("to"))
@@ -94,11 +104,13 @@ func (a *api) readUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 		Units     int64  `json:"units"`
 	}
 	type meter struct {
-		Meter      string      `json:"meter"`
-		Units      int64       `json:"units"`
-		SentUnits  int64       `json:"sent_units"`
-		DeadUnits  int64       `json:"failed_units"`
-		Operations []operation `json:"operations"`
+		Meter          string      `json:"meter"`
+		Units          int64       `json:"units"`
+		CreditUnits    int64       `json:"credit_units"`
+		UncoveredUnits int64       `json:"uncovered_units"`
+		SentUnits      int64       `json:"sent_units"`
+		DeadUnits      int64       `json:"failed_units"`
+		Operations     []operation `json:"operations"`
 	}
 	out := []meter{}
 	for _, t := range totals {
@@ -107,6 +119,8 @@ func (a *api) readUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 		}
 		m := &out[len(out)-1]
 		m.Units += t.Units
+		m.CreditUnits += t.CreditUnits
+		m.UncoveredUnits += t.UncoveredUnits
 		m.SentUnits += t.SentUnits
 		m.DeadUnits += t.DeadUnits
 		m.Operations = append(m.Operations, operation{t.Operation, t.Quantity, t.Units})

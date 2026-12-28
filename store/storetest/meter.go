@@ -58,12 +58,12 @@ func testMeters(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 		ev("org_1", "3", "search", 8, 130*time.Second),
 	})
 	must(err)
-	if fmt.Sprint(added) != "[true true false true true]" {
+	if fmt.Sprint(added) != "[{true 0} {true 0} {false 0} {true 0} {true 0}]" {
 		t.Fatalf("added = %v", added)
 	}
 	added, err = s.AddMeterEvents(ctx, []billing.MeterEvent{ev("org_1", "2", "agent", 7, 0)})
 	must(err)
-	if added[0] {
+	if added[0].Added {
 		t.Fatal("duplicate was added")
 	}
 

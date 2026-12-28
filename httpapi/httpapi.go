@@ -94,7 +94,7 @@ func (k staticKey) Authenticate(_ context.Context, token string) (Caller, error)
 // maxBody は Webhook の本文の上限。
 const maxBody = 1 << 20
 
-// Handler は POST /webhooks/{provider}、GET /healthz、購入の入り口・請求書・使用量の API（/v1/...）を受ける。
+// Handler は POST /webhooks/{provider}、GET /healthz、購入の入り口・請求書・使用量・クレジットの API（/v1/...）を受ける。
 func Handler(svc *billing.Service, providers []billing.Provider, opts Options) http.Handler {
 	logger := opts.Logger
 	if logger == nil {
@@ -153,6 +153,21 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 				}
 			}
 		}
+		if cp, ok := p.(billing.CreditProvider); ok {
+			credits, err := cp.ParseCreditWebhook(r.Header, body)
+			if err != nil {
+				logger.Error("billing: could not parse credit webhook", "provider", p.Name(), "err", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			for _, s := range credits {
+				if _, err := svc.ApplyCredit(r.Context(), s); err != nil {
+					logger.Error("billing: could not apply credit webhook", "provider", p.Name(), "payment", s.PaymentID, "err", err)
+					http.Error(w, "could not apply", http.StatusInternalServerError)
+					return
+				}
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	var auths []Authenticator
@@ -169,6 +184,8 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 		mux.HandleFunc("POST /v1/invoices/{id}/document", api.auth(ScopeInvoices, api.invoiceDocument))
 		mux.HandleFunc("POST /v1/usage", api.auth(ScopeUsage, api.recordUsage))
 		mux.HandleFunc("GET /v1/usage", api.auth(ScopeUsageRead, api.readUsage))
+		mux.HandleFunc("POST /v1/credits/checkout", api.auth(ScopeCheckout, api.creditCheckout))
+		mux.HandleFunc("GET /v1/credits", api.auth(ScopeUsageRead, api.readCredits))
 	}
 	return mux
 }
@@ -265,23 +282,24 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (a *api) checkout(w http.ResponseWriter, r *http.Request, c Caller) {
 	var in struct {
-		Provider         string    `json:"provider"`
-		PlanID           string    `json:"plan_id"`
-		Quantity         int       `json:"quantity"`
-		MachineSeats     int       `json:"machine_seats"`
-		OrgID            string    `json:"org_id"`
-		PayerOrgID       string    `json:"payer_org_id"`
-		SuccessURL       string    `json:"success_url"`
-		CancelURL        string    `json:"cancel_url"`
-		CustomerRefs     []refJSON `json:"customer_refs"`
-		SubscriptionRefs []refJSON `json:"subscription_refs"`
+		Provider         string               `json:"provider"`
+		PlanID           string               `json:"plan_id"`
+		Quantity         int                  `json:"quantity"`
+		MachineSeats     int                  `json:"machine_seats"`
+		Usage            billing.UsageBilling `json:"usage"`
+		OrgID            string               `json:"org_id"`
+		PayerOrgID       string               `json:"payer_org_id"`
+		SuccessURL       string               `json:"success_url"`
+		CancelURL        string               `json:"cancel_url"`
+		CustomerRefs     []refJSON            `json:"customer_refs"`
+		SubscriptionRefs []refJSON            `json:"subscription_refs"`
 	}
 	if !decode(w, r, &in) || !forOrg(w, c, in.OrgID, in.PayerOrgID) {
 		return
 	}
 	a.logger.Info("billing: checkout", "caller", c.ID, "org_id", in.OrgID, "plan_id", in.PlanID)
 	u, err := a.svc.Checkout(r.Context(), a.providers, billing.CheckoutRequest{
-		Provider: in.Provider, PlanID: in.PlanID, Quantity: in.Quantity, MachineSeats: in.MachineSeats, OrgID: in.OrgID, PayerOrgID: in.PayerOrgID,
+		Provider: in.Provider, PlanID: in.PlanID, Quantity: in.Quantity, MachineSeats: in.MachineSeats, Usage: in.Usage, OrgID: in.OrgID, PayerOrgID: in.PayerOrgID,
 		SuccessURL: in.SuccessURL, CancelURL: in.CancelURL,
 		CustomerRefs: refs(in.CustomerRefs), SubscriptionRefs: refs(in.SubscriptionRefs),
 	})

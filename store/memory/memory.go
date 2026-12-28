@@ -36,13 +36,15 @@ type Store struct {
 	meterSeen    map[[2]string]bool // (OrgID, EventID)
 	meterEvents  []*meterEvent
 	meterReports []*meterReport
+	credits      map[string]*billing.CreditLot
+	creditAt     map[string]time.Time // 取り消しの時刻
 }
 
 // New は空の Store を返す。
 func New() *Store {
 	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}, custs: map[string]bool{},
 		refs: map[billing.ExternalRef]billing.Owner{}, invoices: map[string]billing.Invoice{}, numbers: map[billing.InvoiceKind]int64{},
-		meterSeen: map[[2]string]bool{}}
+		meterSeen: map[[2]string]bool{}, credits: map[string]*billing.CreditLot{}, creditAt: map[string]time.Time{}}
 }
 
 func (s *Store) now() time.Time {
@@ -149,6 +151,19 @@ func (s *Store) Subscriptions(_ context.Context, after string, limit int) ([]bil
 	if len(out) > limit {
 		out = out[:limit]
 	}
+	return out, nil
+}
+
+func (s *Store) OrgSubscriptions(_ context.Context, orgID string) ([]billing.Subscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []billing.Subscription
+	for _, sub := range s.subs {
+		if sub.OrgID == orgID {
+			out = append(out, sub)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 

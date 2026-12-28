@@ -46,15 +46,16 @@ type subscriptionDetails struct {
 }
 
 type invoice struct {
-	ID          string `json:"id"`
-	Number      string `json:"number"`
-	Status      string `json:"status"`
-	Currency    string `json:"currency"`
-	Customer    string `json:"customer"`
-	Total       int64  `json:"total"`
-	TotalTaxes  []tax  `json:"total_taxes"`
-	Created     int64  `json:"created"`
-	EffectiveAt int64  `json:"effective_at"`
+	ID          string            `json:"id"`
+	Number      string            `json:"number"`
+	Status      string            `json:"status"`
+	Currency    string            `json:"currency"`
+	Customer    string            `json:"customer"`
+	Metadata    map[string]string `json:"metadata"`
+	Total       int64             `json:"total"`
+	TotalTaxes  []tax             `json:"total_taxes"`
+	Created     int64             `json:"created"`
+	EffectiveAt int64             `json:"effective_at"`
 	Transitions struct {
 		FinalizedAt int64 `json:"finalized_at"`
 		PaidAt      int64 `json:"paid_at"`
@@ -92,12 +93,16 @@ func firstNonZero(ts ...int64) time.Time {
 	return time.Time{}
 }
 
-// subscription は請求書の契約を返す。メタデータは請求書にいつも載るので、無いのは「読めない」ではなく「空」。
+// subscription は請求書の契約を返す。契約の無い請求書（クレジットの購入など）では、請求書そのもののメタデータを使う。
+// メタデータは請求書にいつも載るので、無いのは「読めない」ではなく「空」。
 func (in invoice) subscription() subscriptionDetails {
 	sub := in.Parent.Subscription
 	if sub.Subscription == "" {
 		sub = in.SubscriptionDetails
 		sub.Subscription = in.Subscription
+	}
+	if sub.Subscription == "" {
+		sub.Metadata = in.Metadata
 	}
 	if sub.Metadata == nil {
 		sub.Metadata = map[string]string{}

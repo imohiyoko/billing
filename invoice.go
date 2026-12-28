@@ -68,7 +68,7 @@ type InvoiceSnapshot struct {
 	OriginalID     string // InvoiceCredit のとき、元の請求書の決済サービスでの ID
 	SubscriptionID string // 決済サービスの契約 ID。契約と関係なければ空
 	CustomerID     string
-	Metadata       map[string]string // 契約のメタデータ。org_id と payer_org_id を読む。読めない決済サービスでは nil
+	Metadata       map[string]string // 契約（契約の無い請求書では請求書そのもの）のメタデータ。org_id と payer_org_id を読む。読めない決済サービスでは nil
 	Number         string
 	Status         InvoiceStatus
 	Currency       string // 小文字の ISO 4217
@@ -261,11 +261,7 @@ func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID
 		if ok && sub.PayerOrgID != "" {
 			return sub.OrgID, sub.PayerOrgID, nil
 		}
-		if orgID = snap.Metadata[MetaOrgID]; orgID != "" {
-			if payerID = snap.Metadata[MetaPayerOrgID]; payerID == "" {
-				payerID = orgID
-			}
-		}
+		orgID, payerID = metadataOwner(snap.Metadata)
 		return orgID, payerID, nil
 	}
 	if snap.OriginalID != "" {
@@ -277,6 +273,9 @@ func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID
 			return "", "", nil // 顧客が同じでも、元の請求書は billing と関係ないかもしれない
 		}
 	}
+	if orgID, payerID = metadataOwner(snap.Metadata); orgID != "" { // クレジットの購入など、契約の無い請求書
+		return orgID, payerID, nil
+	}
 	if snap.CustomerID != "" {
 		o, ok, err := s.Store.FindRef(ctx, ExternalRef{System: snap.Provider, Kind: "customer", ID: snap.CustomerID})
 		if err != nil {
@@ -287,6 +286,14 @@ func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID
 		}
 	}
 	return "", "", nil
+}
+
+func metadataOwner(m map[string]string) (orgID, payerID string) {
+	orgID = m[MetaOrgID]
+	if payerID = m[MetaPayerOrgID]; payerID == "" {
+		payerID = orgID
+	}
+	return orgID, payerID
 }
 
 func newInvoice(snap InvoiceSnapshot, id, orgID, payerID string) Invoice {

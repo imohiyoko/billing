@@ -38,7 +38,8 @@ type CheckoutRequest struct {
 	Provider         string
 	PlanID           string
 	Quantity         int
-	MachineSeats     int // 買い足すサービスアカウントの枠の数（無料枠は iam のプランが持つ）。0 なら足さない
+	MachineSeats     int          // 買い足すサービスアカウントの枠の数（無料枠は iam のプランが持つ）。0 なら足さない
+	Usage            UsageBilling // 使った分の払い方。省くと、プランに従量の価格があれば後払い
 	OrgID            string
 	PayerOrgID       string // 省略すると OrgID
 	SuccessURL       string
@@ -142,15 +143,21 @@ func (s *Service) Checkout(ctx context.Context, providers map[string]Provider, r
 		SuccessURL: req.SuccessURL, CancelURL: req.CancelURL, Metadata: meta, ClientReference: payer})
 }
 
-// usagePrice はプランの従量の価格を返す（無ければ空）。同じ顧客に同じメーターの使える契約がもうあれば、使った分が
+// usagePrice は契約に付ける従量の価格を返す（付けないなら空）。同じ顧客に同じメーターの使える契約がもうあれば、使った分が
 // 両方の契約に請求されるので断る。
 func (s *Service) usagePrice(ctx context.Context, req CheckoutRequest, customerID string) (string, error) {
-	mc, ok := s.Catalog.(MeterCatalog)
-	if !ok {
+	switch req.Usage {
+	case "", UsagePostpaid:
+	case UsagePrepaid:
 		return "", nil
+	default:
+		return "", fmt.Errorf("%w: usage must be %s or %s", ErrInvalid, UsagePostpaid, UsagePrepaid)
 	}
-	price, meter, err := mc.UsagePrice(req.Provider, req.PlanID)
-	if errors.Is(err, ErrNoUsagePrice) {
+	price, meter, err := "", "", ErrNoUsagePrice
+	if mc, ok := s.Catalog.(MeterCatalog); ok {
+		price, meter, err = mc.UsagePrice(req.Provider, req.PlanID)
+	}
+	if errors.Is(err, ErrNoUsagePrice) && req.Usage == "" {
 		return "", nil
 	}
 	if err != nil {

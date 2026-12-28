@@ -73,7 +73,7 @@ func run(logger *slog.Logger) error {
 		go meterLoop(ctx, svc, meters, logger)
 	}
 	if cfg.reconcileEvery > 0 {
-		go reconcileLoop(ctx, svc, cfg, logger)
+		go reconcileLoop(ctx, svc, cfg, catalog, logger)
 	}
 
 	if cfg.apiKey == "" && len(cfg.auths) == 0 {
@@ -125,7 +125,7 @@ func loop(ctx context.Context, svc *billing.Service, logger *slog.Logger) {
 }
 
 // reconcileLoop は決済サービスと反映先との突き合わせを定期的に流す。
-func reconcileLoop(ctx context.Context, svc *billing.Service, cfg config, logger *slog.Logger) {
+func reconcileLoop(ctx context.Context, svc *billing.Service, cfg config, catalog *billing.StaticCatalog, logger *slog.Logger) {
 	reader, _ := cfg.sink.(billing.SinkReader)
 	if len(cfg.listers) == 0 && reader == nil {
 		logger.Info("billing: nothing to reconcile (no provider secret key, and the sink cannot be read)")
@@ -146,6 +146,10 @@ func reconcileLoop(ctx context.Context, svc *billing.Service, cfg config, logger
 			if il, ok := l.(billing.InvoiceLister); ok {
 				rep, err := svc.ReconcileInvoices(ctx, il)
 				logReport(logger, "invoices:"+l.Name(), rep, err)
+			}
+			if cl, ok := l.(billing.CreditLister); ok && catalog.SellsCredits(l.Name()) {
+				rep, err := svc.ReconcileCredits(ctx, cl)
+				logReport(logger, "credits:"+l.Name(), rep, err)
 			}
 		}
 		if reader != nil {

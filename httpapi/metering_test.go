@@ -56,7 +56,7 @@ func TestUsageAPI(t *testing.T) {
 
 	q := "from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z"
 	if got := call("GET", "/v1/usage?"+q, "org1", "", 200); got != `{"from":"2026-12-01T00:00:00Z","meters":[{"meter":"units","units":100,`+
-		`"sent_units":0,"failed_units":0,"operations":[{"operation":"agent","quantity":2,"units":100}]}],"org_id":"org_1","to":"2027-01-01T00:00:00Z"}` {
+		`"credit_units":0,"uncovered_units":0,"sent_units":0,"failed_units":0,"operations":[{"operation":"agent","quantity":2,"units":100}]}],"org_id":"org_1","to":"2027-01-01T00:00:00Z"}` {
 		t.Fatal(got)
 	}
 	call("GET", "/v1/usage?org_id=org_1&"+q, "org2", "", http.StatusForbidden)
