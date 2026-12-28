@@ -106,13 +106,15 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
 
 #### PAY.JP（billing が発行する）
 
-- `BILLING_ISSUER_NAME` を設定すると発行を始める。無ければ記録も発行もしない。設定した後の突き合わせ（`PAYJP_SECRET_KEY` が要る）で、
-  さかのぼって 181 日分の支払いの請求書も発行する。
+- `BILLING_ISSUER_NAME` を設定すると発行を始める。無ければ記録も発行もしない。
+- `BILLING_ISSUER_SINCE` の日より前の支払いには発行しない。登録番号と税率が有効になった日にする。その日からの支払いのうち
+  取り込めていないものは、突き合わせ（`PAYJP_SECRET_KEY` が要る）で 181 日前まで発行する。
 - 登録番号と税率を設定すると適格請求書・適格返還請求書になる。税額は 1 つの書類につき 1 回だけ端数処理する。
 - 番号・発行者・税率は発行したときの値で固定し、設定を変えても発行済みの書類は変わらない。税率を変えるときは、変わる前の
-  支払いが取り込まれてから設定を変える。
-- 取引の内容にはプランの名前を書く。価格とプランの対応に `"plans": [{"plan": "pln_pro", "name": "Pro プラン"}]` を足す
-  （無ければプランの ID）。
+  支払いが取り込まれてから、`BILLING_ISSUER_SINCE` も変わる日に進める（前の支払いに新しい税率を書かないため）。
+- 取引の内容には、支払いのときのプランの名前を書き、初めて書類にしたときの名前で固定する。価格とプランの対応に `"plans": [{"plan": "pln_pro", "name": "Pro プラン"}]` を足す
+  （無ければプランの ID）。支払いのときのプランが分からないとき（契約を後から取り込んだときなど）は `409 description_required` を
+  返すので、`description` で内容を渡す。
 - billing は名前を持たないので、宛名は書類を出すときに呼ぶ側が渡す。渡した宛名は記録しない。発行者には書類の写しを保存する
   義務があるので、相手に渡した書類は呼ぶ側で保存する。
 - 定期課金でない支払いは扱わない。日本円だけを扱う。
@@ -153,6 +155,7 @@ billing には持たない。
 | `STRIPE_TAX_RATES` | 契約に付ける Stripe の税率の ID（`txr_...`、カンマ区切り）。`STRIPE_AUTOMATIC_TAX` とは一緒に使えない |
 | `STRIPE_TAX_ID_COLLECTION` | `true` で、決済画面で会社名と税の番号を入れてもらう（既定は `false`） |
 | `BILLING_ISSUER_NAME` | billing が発行する請求書の発行者の名前。無ければ発行しない |
+| `BILLING_ISSUER_SINCE` | この日（日本時間、`2026-12-01` の形）からの支払いに発行する。`BILLING_ISSUER_NAME` を使うときに要る |
 | `BILLING_ISSUER_REGISTRATION_NUMBER` | 適格請求書発行事業者の登録番号（`T` と 13 桁） |
 | `BILLING_ISSUER_TAX_RATE` | 消費税率（`10` など）。無ければ書類に税を書かない（免税事業者） |
 | `BILLING_ISSUER_TAX_ROUNDING` | 税額の端数処理。`floor`（切り捨て、既定）、`ceil`（切り上げ）、`round`（四捨五入） |
@@ -236,6 +239,7 @@ POST /v1/invoices/{id}/document
   書類は `issued`・`void`。
 - Stripe の税率は ID（`rate_id`）だけが分かり、`rate_percent` は付かない。
 - `recipient` は billing が発行した書類だけに要る。敬称も含めてそのまま宛名になる。
+- `description` は、取引の内容が分からない書類だけに使う。
 
 ### 呼び出しのまとめと使い方の変化の検知
 

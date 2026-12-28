@@ -315,6 +315,8 @@ func (a *api) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, billing.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, billing.ErrNoDescription):
+		writeError(w, http.StatusConflict, "description_required", err.Error())
 	case errors.Is(err, billing.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, billing.ErrUnsupported):

@@ -170,11 +170,32 @@ type Subscription struct {
 	Status       Status
 	EndsAt       *time.Time // 解約済みで、この時刻に終える
 	LastEventAt  time.Time  // 反映した最新のスナップショットの時刻
+	// Plans はプランの移り変わり（古い順）。請求書に、支払いのときのプランを書くために持つ。
+	Plans []PlanPeriod
 
 	// Refs はこの契約に付ける外部の ID（営業側の商談など）。CustomerRefs は負担する相手（顧客）に付ける外部の ID
 	// （決済サービスの顧客、営業側の取引先など）。どちらも保存のときに足すだけで、消さない。
 	Refs         []ExternalRef
 	CustomerRefs []ExternalRef
+}
+
+// PlanPeriod は、契約が Since から PlanID だったこと。
+type PlanPeriod struct {
+	PlanID string
+	Since  time.Time
+}
+
+// planSlack は、支払いと契約のイベントの時刻のずれの許容。支払いは、それで始まる契約やプランの変更より少し先に記録される。
+const planSlack = 5 * time.Minute
+
+// PlanAt は支払いの時刻 t のプランを返す。記録より前のことなど、分からなければ false。
+func (s Subscription) PlanAt(t time.Time) (string, bool) {
+	for i := len(s.Plans) - 1; i >= 0; i-- {
+		if !s.Plans[i].Since.After(t.Add(planSlack)) {
+			return s.Plans[i].PlanID, true
+		}
+	}
+	return "", false
 }
 
 // Customer は billing の顧客。負担する相手（PayerOrgID）1 つに対応し、外部の ID を種類ごとにいくつでも持てる。

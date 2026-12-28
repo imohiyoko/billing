@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"regexp"
@@ -30,6 +31,8 @@ type Issuer struct {
 	RegistrationNumber string
 	TaxRateBps         int // 消費税率（0.01% 単位。10% は 1000）。0 なら税を書かない（免税事業者）
 	Rounding           Rounding
+	// Since より前の支払いには発行しない。登録番号や税率が有効になった日にする（それより前の支払いに書くと誤りになる）。
+	Since time.Time
 }
 
 var registrationNumber = regexp.MustCompile(`^T[0-9]{13}$`)
@@ -39,6 +42,8 @@ func (i *Issuer) Validate() error {
 	switch {
 	case strings.TrimSpace(i.Name) == "":
 		return fmt.Errorf("billing: issuer name is required")
+	case i.Since.IsZero():
+		return fmt.Errorf("billing: issuer start date is required")
 	case i.RegistrationNumber != "" && !registrationNumber.MatchString(i.RegistrationNumber):
 		return fmt.Errorf("billing: issuer registration number must be T followed by 13 digits")
 	case i.TaxRateBps < 0 || i.TaxRateBps >= 10000:
@@ -89,12 +94,12 @@ func (inv *Invoice) setTax(bps int, r Rounding) {
 	inv.Taxes = []TaxLine{{RateBps: bps, Taxable: inv.Total - inv.Tax, Amount: inv.Tax, Inclusive: true}}
 }
 
-func (i *Issuer) issue(inv *Invoice, description string) error {
+func (i *Issuer) issue(inv *Invoice) error {
 	if inv.Currency != "jpy" {
 		return fmt.Errorf("%w: issuing an invoice in %q", ErrUnsupported, inv.Currency)
 	}
 	inv.SelfIssued = true
-	inv.IssuerName, inv.RegistrationNumber, inv.Description = i.Name, i.RegistrationNumber, description
+	inv.IssuerName, inv.RegistrationNumber = i.Name, i.RegistrationNumber
 	if i.TaxRateBps > 0 {
 		inv.setTax(i.TaxRateBps, i.Rounding)
 	}
@@ -128,9 +133,42 @@ func formatYen(n int64) string {
 	return s + "円"
 }
 
+// ErrNoDescription は、支払いのときのプランが分からず、取引の内容を書けない。呼ぶ側が内容を渡せば書類にできる。
+var ErrNoDescription = errors.New("billing: the plan at the time of the payment is unknown; pass a description")
+
+// describe は billing が発行した請求書の取引の内容を決めて固定する。プランの変更のイベントは支払いより後に届くことが
+// あるので、発行したときではなく、初めて書類にするときに決める。
+func (s *Service) describe(ctx context.Context, inv Invoice, fallback string) (Invoice, error) {
+	if inv.Description != "" {
+		return inv, nil
+	}
+	text := strings.TrimSpace(fallback)
+	sub, _, err := s.Store.Subscription(ctx, inv.SubscriptionID)
+	if err != nil {
+		return inv, err
+	}
+	if planID, ok := sub.PlanAt(inv.IssuedAt); ok {
+		text = s.planName(planID)
+	}
+	if text == "" {
+		return inv, fmt.Errorf("%w (invoice %s)", ErrNoDescription, inv.ID)
+	}
+	err = s.Store.UpdateInvoice(ctx, inv.ID, func(cur Invoice, found bool) ([]Invoice, error) {
+		if !found {
+			return nil, fmt.Errorf("%w: invoice %s", ErrNotFound, inv.ID)
+		}
+		if cur.Description == "" {
+			cur.Description = text
+		}
+		inv = cur
+		return []Invoice{cur}, nil
+	})
+	return inv, err
+}
+
 // InvoiceDocument は請求書 id の書類を返す。billing が発行した書類には宛名 recipient が要る
-// （billing は名前を持たないので、呼ぶ側が渡す。記録もしない）。
-func (s *Service) InvoiceDocument(ctx context.Context, providers map[string]Provider, id, recipient string) (InvoiceDocument, error) {
+// （billing は名前を持たないので、呼ぶ側が渡す。記録もしない）。description は、取引の内容が分からないときだけ使う。
+func (s *Service) InvoiceDocument(ctx context.Context, providers map[string]Provider, id, recipient, description string) (InvoiceDocument, error) {
 	inv, ok, err := s.Store.Invoice(ctx, id)
 	if err != nil {
 		return InvoiceDocument{}, err
@@ -150,19 +188,24 @@ func (s *Service) InvoiceDocument(ctx context.Context, providers map[string]Prov
 	if recipient == "" {
 		return InvoiceDocument{}, fmt.Errorf("%w: recipient is required for an invoice issued by billing", ErrInvalid)
 	}
-	data := struct {
-		Invoice
-		Recipient string
-		Credit    bool
-		Original  Invoice
-	}{Invoice: inv, Recipient: recipient, Credit: inv.Kind == InvoiceCredit}
-	if data.Credit {
-		if data.Original, ok, err = s.Store.Invoice(ctx, inv.OriginalID); err != nil {
+	bill := inv // 取引の内容は元の請求書が持つ
+	if inv.Kind == InvoiceCredit {
+		if bill, ok, err = s.Store.Invoice(ctx, inv.OriginalID); err != nil {
 			return InvoiceDocument{}, err
 		} else if !ok {
 			return InvoiceDocument{}, fmt.Errorf("billing: original invoice %s of %s is missing", inv.OriginalID, id)
 		}
 	}
+	if bill, err = s.describe(ctx, bill, description); err != nil {
+		return InvoiceDocument{}, err
+	}
+	inv.Description = bill.Description
+	data := struct {
+		Invoice
+		Recipient string
+		Credit    bool
+		Original  Invoice
+	}{Invoice: inv, Recipient: recipient, Credit: inv.Kind == InvoiceCredit, Original: bill}
 	var b strings.Builder
 	if err := invoiceTemplate.Execute(&b, data); err != nil {
 		return InvoiceDocument{}, err

@@ -32,7 +32,7 @@ func invoiceService(t *testing.T, issuer *billing.Issuer) *billing.Service {
 }
 
 func qualified() *billing.Issuer {
-	return &billing.Issuer{Name: "売り手株式会社", RegistrationNumber: "T1234567890123", TaxRateBps: 1000, Rounding: billing.RoundFloor}
+	return &billing.Issuer{Name: "売り手株式会社", RegistrationNumber: "T1234567890123", TaxRateBps: 1000, Rounding: billing.RoundFloor, Since: day}
 }
 
 func charge(refunded int64, at, refundedAt time.Time) billing.InvoiceSnapshot {
@@ -86,7 +86,7 @@ func TestIssueInvoiceAndRefunds(t *testing.T) {
 
 	doc := func(id string) string {
 		t.Helper()
-		d, err := svc.InvoiceDocument(ctx, nil, id, "買い手 <株>")
+		d, err := svc.InvoiceDocument(ctx, nil, id, "買い手 <株>", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,22 +102,22 @@ func TestIssueInvoiceAndRefunds(t *testing.T) {
 	}
 	contains(doc(inv.ID), "適格請求書", "売り手株式会社", "T1234567890123", "買い手 &lt;株&gt;", "Pro &lt;月額&gt;", "2026年12月1日", "10%", "60,000円", "5,454円")
 	contains(doc(c1.ID), "適格返還請求書", "T1234567890123", "2026年12月6日", "2026年12月1日", "INV-000001", "1,000円", "90円")
-	if _, err := svc.InvoiceDocument(ctx, nil, inv.ID, " "); !errors.Is(err, billing.ErrInvalid) {
+	if _, err := svc.InvoiceDocument(ctx, nil, inv.ID, " ", ""); !errors.Is(err, billing.ErrInvalid) {
 		t.Fatalf("no recipient: %v", err)
 	}
-	if _, err := svc.InvoiceDocument(ctx, nil, "payjp:none", "x"); !errors.Is(err, billing.ErrNotFound) {
+	if _, err := svc.InvoiceDocument(ctx, nil, "payjp:none", "x", ""); !errors.Is(err, billing.ErrNotFound) {
 		t.Fatalf("unknown: %v", err)
 	}
 }
 
 func TestIssueWithoutTax(t *testing.T) {
-	svc := invoiceService(t, &billing.Issuer{Name: "個人商店", Rounding: billing.RoundFloor})
+	svc := invoiceService(t, &billing.Issuer{Name: "個人商店", Rounding: billing.RoundFloor, Since: day})
 	apply(t, svc, charge(500, day, day), true)
 	if inv := mustInvoice(t, svc, "payjp:ch_1"); inv.Tax != 0 || len(inv.Taxes) != 0 {
 		t.Fatalf("invoice = %+v", inv)
 	}
 	for _, id := range []string{"payjp:ch_1", "payjp:ch_1:refund:500"} {
-		d, err := svc.InvoiceDocument(context.Background(), nil, id, "買い手")
+		d, err := svc.InvoiceDocument(context.Background(), nil, id, "買い手", "")
 		if err != nil || strings.Contains(d.HTML, "適格") || strings.Contains(d.HTML, "税") {
 			t.Fatalf("%s: %v\n%s", id, err, d.HTML)
 		}
@@ -174,7 +174,7 @@ func TestProviderInvoices(t *testing.T) {
 	if inv := mustInvoice(t, svc, "stripe:in_3"); inv.PayerOrgID != "org_pay" {
 		t.Fatalf("manual = %+v", inv)
 	}
-	if _, err := svc.InvoiceDocument(ctx, nil, "stripe:in_1", ""); !errors.Is(err, billing.ErrUnsupported) {
+	if _, err := svc.InvoiceDocument(ctx, nil, "stripe:in_1", "", ""); !errors.Is(err, billing.ErrUnsupported) {
 		t.Fatalf("no linker: %v", err)
 	}
 }
@@ -256,6 +256,7 @@ func TestIssuerSettings(t *testing.T) {
 		"no name":    func(i *billing.Issuer) { i.Name = " " },
 		"bad number": func(i *billing.Issuer) { i.RegistrationNumber = "1234567890123" },
 		"no rate":    func(i *billing.Issuer) { i.TaxRateBps = 0 },
+		"no since":   func(i *billing.Issuer) { i.Since = time.Time{} },
 		"rounding":   func(i *billing.Issuer) { i.Rounding = "bankers" },
 	} {
 		i := qualified()
@@ -263,5 +264,77 @@ func TestIssuerSettings(t *testing.T) {
 		if i.Validate() == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+// 請求書には、今のプランではなく支払いのときのプランを書く。プランの変更が支払いより後に届いても合う。
+func TestDescriptionIsThePlanAtPayment(t *testing.T) {
+	ctx := context.Background()
+	svc := invoiceService(t, qualified())
+	svc.Catalog, _ = billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"p","plan":"pro"},
+		{"provider":"payjp","price":"q","plan":"max"}],"plans":[{"plan":"pro","name":"Pro"},{"plan":"max","name":"Max"}]}`))
+	change := day.AddDate(0, 0, 10)
+	at := func(id string, paid time.Time) billing.InvoiceSnapshot {
+		c := charge(0, paid, time.Time{})
+		c.ProviderID, c.IssuedAt = id, paid
+		return c
+	}
+	apply(t, svc, at("ch_old", day.AddDate(0, 0, 1)), true)
+	apply(t, svc, at("ch_new", change.Add(-time.Second)), true)  // プランの変更のイベントより先に処理された支払い
+	apply(t, svc, at("ch_before", day.Add(-time.Second)), false) // Since より前
+	if err := svc.Apply(ctx, billing.Snapshot{Provider: "payjp", EventID: "e2", OccurredAt: change, SubscriptionID: "sub_1", PriceID: "q",
+		State: billing.SubActive}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"payjp:ch_old": "<td>Pro</td>", "payjp:ch_new": "<td>Max</td>"} {
+		if d, err := svc.InvoiceDocument(ctx, nil, id, "x", "使わない"); err != nil || !strings.Contains(d.HTML, want) {
+			t.Errorf("%s: no %s (%v)", id, want, err)
+		}
+	}
+
+	// 終わった契約しか見ていないと、プランが分からない。内容を渡せば書類にでき、その内容で固定する
+	if err := svc.Apply(ctx, billing.Snapshot{Provider: "payjp", EventID: "e3", OccurredAt: change, SubscriptionID: "sub_gone", PriceID: "q",
+		State: billing.SubEnded, Metadata: map[string]string{"org_id": "org_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	gone := at("ch_gone", day)
+	gone.SubscriptionID = "sub_gone"
+	apply(t, svc, gone, true)
+	if _, err := svc.InvoiceDocument(ctx, nil, "payjp:ch_gone", "x", ""); !errors.Is(err, billing.ErrNoDescription) {
+		t.Fatalf("unknown plan: %v", err)
+	}
+	for _, desc := range []string{"利用料", "別の内容"} {
+		if d, err := svc.InvoiceDocument(ctx, nil, "payjp:ch_gone", "x", desc); err != nil || !strings.Contains(d.HTML, "<td>利用料</td>") {
+			t.Fatalf("description %q: %v", desc, err)
+		}
+	}
+}
+
+type stripeLister []billing.InvoiceSnapshot
+
+func (stripeLister) Name() string { return "stripe" }
+func (l stripeLister) ListInvoices(_ context.Context, _ time.Time, fn func(billing.InvoiceSnapshot, error)) error {
+	for _, s := range l {
+		fn(s, nil)
+	}
+	return nil
+}
+
+// 元の請求書が無い返金の書類は、Webhook では再送させ、突き合わせでは顧客で相手を決めるか、関係ないものとして記録しない。
+func TestCreditNoteWithoutOriginal(t *testing.T) {
+	svc := invoiceService(t, nil)
+	known := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "cn_1", OccurredAt: day, Kind: billing.InvoiceCredit, OriginalID: "in_old",
+		CustomerID: "cus_1", Status: billing.InvoiceIssued, Currency: "jpy", Total: 1, IssuedAt: day}
+	if _, err := svc.ApplyInvoice(context.Background(), known); !errors.Is(err, billing.ErrUnknownOriginal) {
+		t.Fatalf("webhook: %v", err)
+	}
+	other := known
+	other.ProviderID, other.CustomerID = "cn_2", "cus_other"
+	rep, err := svc.ReconcileInvoices(context.Background(), stripeLister{known, other})
+	if err != nil || rep.Fixed != 1 || len(rep.Errors) != 0 {
+		t.Fatalf("reconcile: %+v %v", rep, err)
+	}
+	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" {
+		t.Fatalf("credit = %+v", c)
 	}
 }

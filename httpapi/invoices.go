@@ -119,7 +119,8 @@ func (a *api) invoice(w http.ResponseWriter, r *http.Request, c Caller) {
 // invoiceDocument は請求書の書類を返す。宛名をアクセスログに残さないように、POST の本文で受け取る。
 func (a *api) invoiceDocument(w http.ResponseWriter, r *http.Request, c Caller) {
 	var in struct {
-		Recipient string `json:"recipient"`
+		Recipient   string `json:"recipient"`
+		Description string `json:"description"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -129,7 +130,7 @@ func (a *api) invoiceDocument(w http.ResponseWriter, r *http.Request, c Caller) 
 		return
 	}
 	a.logger.Info("billing: invoice document", "caller", c.ID, "invoice", inv.ID)
-	doc, err := a.svc.InvoiceDocument(r.Context(), a.providers, inv.ID, in.Recipient)
+	doc, err := a.svc.InvoiceDocument(r.Context(), a.providers, inv.ID, in.Recipient, in.Description)
 	switch {
 	case err != nil:
 		a.fail(w, err)

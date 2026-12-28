@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imohiyoko/billing"
 	"github.com/imohiyoko/billing/httpapi"
@@ -17,7 +18,7 @@ import (
 func TestInvoiceAPI(t *testing.T) {
 	cat, _ := billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"pln_pro","plan":"pro"}]}`))
 	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: &rec{},
-		Issuer: &billing.Issuer{Name: "売り手", RegistrationNumber: "T1234567890123", TaxRateBps: 1000, Rounding: billing.RoundFloor}}
+		Issuer: &billing.Issuer{Name: "売り手", RegistrationNumber: "T1234567890123", TaxRateBps: 1000, Rounding: billing.RoundFloor, Since: time.Unix(1798329600, 0)}}
 	all := []string{httpapi.ScopeInvoices}
 	auth := fakeAuth{"org1": {ID: "sa1", OrgID: "org_1", Scopes: all}, "crm": {ID: "crm", Scopes: all},
 		"checkout": {ID: "c", Scopes: []string{httpapi.ScopeCheckout}}}

@@ -113,7 +113,7 @@ func testUpdate(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	end := t0.Add(time.Hour)
 	sub := billing.Subscription{ID: "stripe:sub_1", Provider: "stripe", ProviderID: "sub_1", CustomerID: "cus_1",
 		OrgID: "org_1", PayerOrgID: "org_pay", PlanID: "pro", Seats: 3, MachineSeats: 2, Status: billing.StatusActive,
-		EndsAt: &end, LastEventAt: t0}
+		EndsAt: &end, LastEventAt: t0, Plans: []billing.PlanPeriod{{PlanID: "basic", Since: t0.Add(-time.Hour)}, {PlanID: "pro", Since: t0}}}
 
 	var sawFound bool
 	dup, err := s.Update(ctx, "e1", sub.ID, func(cur billing.Subscription, found bool) (billing.Subscription, []billing.Op, error) {
@@ -129,7 +129,8 @@ func testUpdate(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {
 	}
 	if got.ID != sub.ID || got.Provider != "stripe" || got.ProviderID != "sub_1" || got.CustomerID != "cus_1" ||
 		got.OrgID != "org_1" || got.PayerOrgID != "org_pay" || got.PlanID != "pro" || got.Seats != 3 || got.MachineSeats != 2 ||
-		got.Status != billing.StatusActive || got.EndsAt == nil || !got.EndsAt.Equal(end) || !got.LastEventAt.Equal(t0) {
+		got.Status != billing.StatusActive || got.EndsAt == nil || !got.EndsAt.Equal(end) || !got.LastEventAt.Equal(t0) ||
+		len(got.Plans) != 2 || got.Plans[0] != sub.Plans[0] || got.Plans[1] != sub.Plans[1] {
 		t.Fatalf("read = %+v", got)
 	}
 

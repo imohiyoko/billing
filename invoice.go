@@ -109,7 +109,7 @@ type Invoice struct {
 	SelfIssued         bool
 	IssuerName         string
 	RegistrationNumber string // 適格請求書発行事業者の登録番号（T と 13 桁）。無ければ適格請求書にはならない
-	Description        string // 取引の内容（プランの名前）
+	Description        string // 取引の内容（プランの名前）。初めて書類にするときに決める
 	TaxRounding        Rounding
 	Refunded           int64 // 返金の書類を作り終えた合計
 }
@@ -162,15 +162,34 @@ type InvoiceLinker interface {
 // ErrUnknownSubscription は請求書の契約が billing の記録に無い。契約のイベントが先に要るので、決済サービスに再送させる。
 var ErrUnknownSubscription = errors.New("billing: invoice is for an unknown subscription")
 
+// ErrUnknownOriginal は返金の書類の元の請求書が billing の記録に無い。
+var ErrUnknownOriginal = errors.New("billing: credit note is for an unknown invoice")
+
 // ApplyInvoice はスナップショットを請求書の記録に反映し、記録が変わったかを返す。
 //
 // 契約にも billing の顧客にも結び付かない請求書（決済サービスで別に作ったもの）は記録しない。
 // 決済サービスが請求書を出さない支払いは、Issuer が無ければ記録しない（後から設定すれば、突き合わせで発行される）。
+//
+// 元の請求書がまだ記録に無い返金の書類は、ErrUnknownOriginal を返して再送させる。
 func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (changed bool, err error) {
-	if snap.Unissued && s.Issuer == nil {
-		return false, nil
+	return s.applyInvoice(ctx, snap, false)
+}
+
+// applyInvoice の listed は、一覧から読んだこと。請求書を先に読み終えているので、元の請求書が無い返金の書類は、
+// 一覧より古い請求書のもの（顧客から相手を決める）か、billing と関係ないもの（記録しない）として扱う。
+func (s *Service) applyInvoice(ctx context.Context, snap InvoiceSnapshot, listed bool) (changed bool, err error) {
+	if snap.Unissued {
+		if s.Issuer == nil {
+			return false, nil
+		}
+		if snap.IssuedAt.Before(s.Issuer.Since) {
+			// 発行済みなら、後から Since を変えても返金の書類は出す
+			if _, ok, err := s.Store.Invoice(ctx, InvoiceID(snap.Provider, snap.ProviderID)); err != nil || !ok {
+				return false, err
+			}
+		}
 	}
-	orgID, payerID, planID, err := s.invoiceOwner(ctx, snap)
+	orgID, payerID, err := s.invoiceOwner(ctx, snap, listed)
 	if err != nil {
 		return false, err
 	}
@@ -194,7 +213,7 @@ func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (chang
 		if !found || !cur.SelfIssued { // 発行した書類は書き換えない
 			next = newInvoice(snap, id, orgID, payerID)
 			if snap.Unissued {
-				if err := s.Issuer.issue(&next, s.planName(planID)); err != nil {
+				if err := s.Issuer.issue(&next); err != nil {
 					return nil, err
 				}
 			}
@@ -214,38 +233,41 @@ func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (chang
 }
 
 // invoiceOwner は請求書の相手を、契約の記録、契約のメタデータ、元の請求書、決済サービスの顧客の順に探す。無ければ空。
-func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID, payerID, planID string, err error) {
+func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot, listed bool) (orgID, payerID string, err error) {
 	if snap.SubscriptionID != "" {
 		sub, ok, err := s.Store.Subscription(ctx, SubscriptionID(snap.Provider, snap.SubscriptionID))
 		if err != nil {
-			return "", "", "", err
+			return "", "", err
 		}
 		if ok && sub.PayerOrgID != "" {
-			return sub.OrgID, sub.PayerOrgID, sub.PlanID, nil
+			return sub.OrgID, sub.PayerOrgID, nil
 		}
 		if orgID = snap.Metadata[MetaOrgID]; orgID != "" {
 			if payerID = snap.Metadata[MetaPayerOrgID]; payerID == "" {
 				payerID = orgID
 			}
 		}
-		return orgID, payerID, "", nil
+		return orgID, payerID, nil
 	}
 	if snap.OriginalID != "" {
 		inv, ok, err := s.Store.Invoice(ctx, InvoiceID(snap.Provider, snap.OriginalID))
 		if err != nil || ok {
-			return inv.OrgID, inv.PayerOrgID, "", err
+			return inv.OrgID, inv.PayerOrgID, err
+		}
+		if !listed {
+			return "", "", fmt.Errorf("%w: %s", ErrUnknownOriginal, InvoiceID(snap.Provider, snap.OriginalID))
 		}
 	}
 	if snap.CustomerID != "" {
 		o, ok, err := s.Store.FindRef(ctx, ExternalRef{System: snap.Provider, Kind: "customer", ID: snap.CustomerID})
 		if err != nil {
-			return "", "", "", err
+			return "", "", err
 		}
 		if ok && o.Type == OwnerCustomer {
-			return "", o.ID, "", nil
+			return "", o.ID, nil
 		}
 	}
-	return "", "", "", nil
+	return "", "", nil
 }
 
 func newInvoice(snap InvoiceSnapshot, id, orgID, payerID string) Invoice {
@@ -276,6 +298,7 @@ func creditFor(inv Invoice, snap InvoiceSnapshot) Invoice {
 	c.ProviderID = fmt.Sprintf("%s:refund:%d", inv.ProviderID, snap.Refunded)
 	c.ID = InvoiceID(inv.Provider, c.ProviderID)
 	c.Kind, c.OriginalID, c.Status = InvoiceCredit, inv.ID, InvoiceIssued
+	c.Description = "" // 元の請求書のものを使う
 	c.Number, c.Refunded, c.PaidAt = "", 0, nil
 	c.Total = snap.Refunded - inv.Refunded
 	c.IssuedAt, c.OccurredAt = snap.RefundedAt.UTC(), snap.OccurredAt.UTC()
@@ -325,7 +348,7 @@ func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (Recon
 		snap.Provider, snap.OccurredAt = p.Name(), start
 		id := InvoiceID(snap.Provider, snap.ProviderID)
 		rep.Checked++
-		changed, err := s.ApplyInvoice(ctx, snap)
+		changed, err := s.applyInvoice(ctx, snap, true)
 		if err == nil && snap.Unissued && snap.Refunded > 0 && s.Issuer != nil {
 			var more bool
 			more, err = s.catchUpRefunds(ctx, p, snap)
@@ -355,7 +378,7 @@ func (s *Service) catchUpRefunds(ctx context.Context, p InvoiceLister, snap Invo
 			return false, err
 		}
 		for _, r := range history {
-			c, err := s.ApplyInvoice(ctx, r)
+			c, err := s.applyInvoice(ctx, r, true)
 			if err != nil {
 				return changed, err
 			}

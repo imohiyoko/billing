@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/imohiyoko/billing"
 	"github.com/imohiyoko/billing/provider/stripe"
@@ -36,12 +37,20 @@ func loadStripeTax(env func(string) string, p *stripe.Provider) error {
 func loadIssuer(env func(string) string) (*billing.Issuer, error) {
 	name, number := env("BILLING_ISSUER_NAME"), env("BILLING_ISSUER_REGISTRATION_NUMBER")
 	rate, rounding := env("BILLING_ISSUER_TAX_RATE"), env("BILLING_ISSUER_TAX_ROUNDING")
-	if name+number+rate+rounding == "" {
+	since := env("BILLING_ISSUER_SINCE")
+	if name+number+rate+rounding+since == "" {
 		return nil, nil
 	}
 	i := &billing.Issuer{Name: name, RegistrationNumber: number, Rounding: billing.Rounding(rounding)}
 	if rounding == "" {
 		i.Rounding = billing.RoundFloor
+	}
+	if since != "" {
+		t, err := time.ParseInLocation("2006-01-02", since, time.FixedZone("JST", 9*60*60))
+		if err != nil {
+			return nil, fmt.Errorf("BILLING_ISSUER_SINCE must be a date such as 2026-12-01 (got %q)", since)
+		}
+		i.Since = t
 	}
 	if rate != "" {
 		bps, err := billing.ParsePercent(rate)
