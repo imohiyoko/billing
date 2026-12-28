@@ -390,6 +390,7 @@ func TestForeignInvoices(t *testing.T) {
 	}{
 		{"charge, cannot ask", ch, nil, false, billing.ErrUnknownOwner},
 		{"charge, provider down", ch, ownerReader{err: down}, false, down},
+		{"charge, deleted subscription", ch, ownerReader{err: billing.ErrNotFound}, false, nil},
 		{"charge, foreign", ch, ownerReader{sub: "sub_x", meta: none}, false, nil},
 		{"charge, ours but not seen yet", ch, ownerReader{sub: "sub_x", meta: map[string]string{"org_id": "org_7"}}, true, nil},
 		{"credit, cannot ask", credit, nil, false, billing.ErrUnknownOwner},
@@ -415,5 +416,29 @@ func TestForeignInvoices(t *testing.T) {
 	credit.ProviderID, credit.OriginalID = "cn_2", "in_manual" // 契約と関係ない請求書の返金は、顧客で決める
 	if ok, err := svc.ApplyInvoiceFrom(ctx, ownerReader{meta: none}, credit); !ok || err != nil {
 		t.Fatalf("manual: %v %v", ok, err)
+	}
+}
+
+type foreignLister struct {
+	fakeInvoiceLister
+	asked int
+}
+
+func (f *foreignLister) InvoiceOwner(_ context.Context, s billing.InvoiceSnapshot) (string, map[string]string, error) {
+	f.asked++
+	return s.SubscriptionID, map[string]string{}, nil
+}
+
+// 1 回の突き合わせでは、同じ契約を 1 度だけ聞く。
+func TestReconcileAsksOncePerSubscription(t *testing.T) {
+	svc := invoiceService(t, qualified())
+	l := &foreignLister{}
+	for _, c := range [][2]string{{"ch_1", "sub_x"}, {"ch_2", "sub_x"}, {"ch_3", "sub_y"}} {
+		s := charge(0, day, time.Time{})
+		s.ProviderID, s.SubscriptionID = c[0], c[1]
+		l.snaps = append(l.snaps, s)
+	}
+	if rep, err := svc.ReconcileInvoices(context.Background(), l); err != nil || rep.Checked != 3 || rep.Fixed != 0 || len(rep.Errors) != 0 || l.asked != 2 {
+		t.Fatalf("%+v asked=%d %v", rep, l.asked, err)
 	}
 }

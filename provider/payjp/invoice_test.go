@@ -81,11 +81,14 @@ func TestListInvoicesAndRefundHistory(t *testing.T) {
 	if err != nil || len(ids) != 2 || ids[0] != "ch_1" || ids[1] != "ch_2" {
 		t.Fatalf("ids = %v %v", ids, err)
 	}
-	for sub, org := range map[string]string{"sub_1": "org_1", "sub_2": "", "sub_gone": ""} {
+	for sub, org := range map[string]string{"sub_1": "org_1", "sub_2": ""} {
 		id, meta, err := p.InvoiceOwner(context.Background(), billing.InvoiceSnapshot{SubscriptionID: sub})
 		if err != nil || id != sub || meta == nil || meta["org_id"] != org {
 			t.Errorf("owner of %s = %q %v %v", sub, id, meta, err)
 		}
+	}
+	if _, _, err := p.InvoiceOwner(context.Background(), billing.InvoiceSnapshot{SubscriptionID: "sub_gone"}); !errors.Is(err, billing.ErrNotFound) {
+		t.Errorf("deleted subscription: %v", err)
 	}
 	h, err := p.RefundHistory(context.Background(), "ch_1")
 	if err != nil || len(h) != 2 || h[0].Refunded != 500 || h[1].Refunded != 1100 || h[0].RefundedAt.Unix() != 1798400000 {

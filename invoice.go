@@ -162,7 +162,7 @@ type InvoiceLinker interface {
 // InvoiceOwnerReader は、請求書や支払いそのものに載っていない契約を読める決済サービス。
 type InvoiceOwnerReader interface {
 	// InvoiceOwner は snap の契約 ID とメタデータを読む。返金の書類では、元の請求書の契約を読む。
-	// 契約と関係なければ ID は空。読めたときのメタデータは、空でも nil にしない。
+	// 契約と関係なければ ID は空。読めたときのメタデータは、空でも nil にしない。契約が消えていれば ErrNotFound。
 	InvoiceOwner(ctx context.Context, snap InvoiceSnapshot) (subscriptionID string, metadata map[string]string, err error)
 }
 
@@ -177,6 +177,12 @@ func (s *Service) ApplyInvoiceFrom(ctx context.Context, p any, snap InvoiceSnaps
 		return changed, err
 	}
 	id, meta, readErr := r.InvoiceOwner(ctx, snap)
+	if errors.Is(readErr, ErrNotFound) {
+		// 消された契約。再送や突き合わせを続けても分かるようにはならない。取りこぼした billing の契約かもしれないので、人に知らせる
+		s.log().Warn("billing: not recording an invoice whose subscription no longer exists; check whether it is yours",
+			"provider", snap.Provider, "invoice", snap.ProviderID, "subscription", snap.SubscriptionID)
+		return false, nil
+	}
 	if readErr != nil {
 		return false, errors.Join(err, readErr)
 	}
@@ -346,10 +352,36 @@ func (s *Service) planName(planID string) string {
 	return planID
 }
 
+// ownerCache は、1 回の突き合わせの間、同じ契約を何度も聞かないようにする。
+type ownerCache struct {
+	r    InvoiceOwnerReader
+	seen map[string]owner
+}
+
+type owner struct {
+	id   string
+	meta map[string]string
+	err  error
+}
+
+func (c *ownerCache) InvoiceOwner(ctx context.Context, snap InvoiceSnapshot) (string, map[string]string, error) {
+	key := snap.SubscriptionID + " " + snap.OriginalID
+	o, ok := c.seen[key]
+	if !ok {
+		o.id, o.meta, o.err = c.r.InvoiceOwner(ctx, snap)
+		c.seen[key] = o
+	}
+	return o.id, o.meta, o.err
+}
+
 // ReconcileInvoices は決済サービス p の請求書の一覧で、取りこぼした請求書と返金を記録に足す。
 // Issuer が無くても、発行済みの請求書の返金には書類が要るので読む。
 func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (ReconcileReport, error) {
 	var rep ReconcileReport
+	var owners any
+	if r, ok := p.(InvoiceOwnerReader); ok {
+		owners = &ownerCache{r: r, seen: map[string]owner{}}
+	}
 	start := s.now()
 	err := p.ListInvoices(ctx, start, func(snap InvoiceSnapshot, err error) {
 		if err != nil {
@@ -359,7 +391,7 @@ func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (Recon
 		snap.Provider, snap.OccurredAt = p.Name(), start
 		id := InvoiceID(snap.Provider, snap.ProviderID)
 		rep.Checked++
-		changed, err := s.ApplyInvoiceFrom(ctx, p, snap)
+		changed, err := s.ApplyInvoiceFrom(ctx, owners, snap)
 		if err == nil && snap.Unissued && snap.Refunded > 0 {
 			var more bool
 			more, err = s.catchUpRefunds(ctx, p, snap)
@@ -389,7 +421,7 @@ func (s *Service) catchUpRefunds(ctx context.Context, p InvoiceLister, snap Invo
 			return false, err
 		}
 		for _, r := range history {
-			c, err := s.ApplyInvoiceFrom(ctx, p, r)
+			c, err := s.ApplyInvoice(ctx, r) // 請求書は記録にあるので、相手は分かっている
 			if err != nil {
 				return changed, err
 			}

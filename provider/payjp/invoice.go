@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -116,10 +115,6 @@ func (p *Provider) ListInvoices(ctx context.Context, now time.Time, fn func(bill
 // InvoiceOwner は billing.InvoiceOwnerReader を満たす。支払いにはメタデータが載っていないので、定期課金を読む。
 func (p *Provider) InvoiceOwner(ctx context.Context, snap billing.InvoiceSnapshot) (string, map[string]string, error) {
 	b, err := p.get(ctx, "/v1/subscriptions/"+url.PathEscape(snap.SubscriptionID), nil)
-	if errors.Is(err, billing.ErrNotFound) {
-		// 消された定期課金。billing の契約なら記録にあるはずなので、関係ないものとして扱う
-		return snap.SubscriptionID, map[string]string{}, nil
-	}
 	if err != nil {
 		return "", nil, err
 	}
