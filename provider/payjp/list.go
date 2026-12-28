@@ -48,6 +48,9 @@ func (p *Provider) get(ctx context.Context, path string, q url.Values) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: payjp: GET %s", billing.ErrNotFound, path)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("payjp: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(b)))
 	}

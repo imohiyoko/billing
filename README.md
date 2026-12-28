@@ -102,7 +102,8 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
 - 返金は、支払いの返金だけで済ませず、請求書のクレジットノートを発行する。支払いだけを返金したものは、ここの記録に載らない。
 - Webhook のエンドポイントに `invoice.finalized`・`invoice.paid`・`invoice.voided`・`invoice.marked_uncollectible`・`invoice.updated`・
   `credit_note.created`・`credit_note.voided` を足す。制限付きキーには Invoices と Credit notes の読み取りを足す（無いと、
-  請求書の突き合わせだけが失敗する）。
+  請求書の突き合わせが失敗する）。クレジットノートには契約が載っていないので、元の請求書が記録に無いとき（この版より前の請求書など）は
+  `STRIPE_SECRET_KEY` で読んで見分ける（無いと、その Webhook を失敗で返す）。
 
 #### PAY.JP（billing が発行する）
 
@@ -116,7 +117,7 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
   支払いが取り込まれてから、`BILLING_ISSUER_SINCE` も変わる日に進める（前の支払いに新しい税率を書かないため）。
 - 取引の内容には、支払いのときのプランの名前を書く。価格とプランの対応に `"plans": [{"plan": "pln_pro", "name": "Pro プラン"}]` を足す
   （無ければプランの ID）。支払いのときのプランを言い切れないとき（契約を後から取り込んだときや、
-  変更のイベントを取りこぼしたかもしれないときなど）は `409 description_required` を
+  支払いと同じ頃の契約のイベントが届いていないとき、変更のイベントを取りこぼしたかもしれないときなど）は `409 description_required` を
   返すので、`description` で内容を渡す。渡した内容は記録し、次からもそれを書く（訂正するときも同じ）。
   Org に属する呼び出し元は渡せない。プランの名前の設定を変えると、
   内容を渡していない発行済みの書類の表示も変わるので、名前を変えるときは新しいプランの ID にする。

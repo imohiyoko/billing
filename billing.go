@@ -193,6 +193,9 @@ const planSlack = time.Minute
 
 // PlanAt は支払いの時刻 t のプランを返す。記録より前のことや、どちらのプランか言い切れないときは false。
 func (s Subscription) PlanAt(t time.Time) (string, bool) {
+	if t.Sub(s.LastEventAt) > planSlack {
+		return "", false // 支払いまで契約を確かめていない。プランの変更のイベントが、まだ届いていないのかもしれない
+	}
 	for i := len(s.Plans) - 1; i >= 0; i-- {
 		p := s.Plans[i]
 		if !t.Before(p.Since) {

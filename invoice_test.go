@@ -317,7 +317,7 @@ func TestDescriptionIsThePlanAtPayment(t *testing.T) {
 // 変更のイベントを取りこぼしたかもしれない間と、変更の直前の支払いでは、プランを決めつけない。
 func TestPlanAt(t *testing.T) {
 	sub := func(after, since time.Duration) billing.Subscription {
-		return billing.Subscription{Plans: []billing.PlanPeriod{{PlanID: "pro", Since: day}, {PlanID: "max", Since: day.Add(since), After: day.Add(after)}}}
+		return billing.Subscription{LastEventAt: day.Add(10 * time.Hour), Plans: []billing.PlanPeriod{{PlanID: "pro", Since: day}, {PlanID: "max", Since: day.Add(since), After: day.Add(after)}}}
 	}
 	const h, s = time.Hour, time.Second
 	for _, c := range []struct {
@@ -331,6 +331,8 @@ func TestPlanAt(t *testing.T) {
 		{h, 9 * h, 5 * h, ""},      // 取りこぼしたかもしれない間
 		{h, 9 * h, 9*h - s, "max"}, // 変更のための支払い
 		{h, 9 * h, 9 * h, "max"},
+		{h, 9 * h, 10*h + s, "max"},
+		{h, 9 * h, 11 * h, ""},   // 最後に確かめた時刻より後
 		{h, h + 30*s, h, "pro"},  // 支払いの直後に変更した
 		{h, h + 30*s, h + s, ""}, // どちらの支払いか言い切れない
 	} {
@@ -398,8 +400,17 @@ func TestForeignInvoices(t *testing.T) {
 			t.Errorf("%s: %v %v", c.name, got, err)
 		}
 	}
-	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" || c.OrgID != "org_1" {
+	apply(t, svc, credit, false) // 再送
+	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" || c.OrgID != "org_1" || c.SubscriptionID != "stripe:sub_1" {
 		t.Fatalf("credit = %+v", c)
+	}
+	r := day.AddDate(0, 0, 1) // 発行した後で契約が読めなくなっても、返金の書類は出す
+	ch.Refunded, ch.RefundedAt = 1100, r
+	if ok, err := svc.ApplyInvoiceFrom(ctx, ownerReader{err: down}, ch); !ok || err != nil {
+		t.Fatalf("refund: %v %v", ok, err)
+	}
+	if c := mustInvoice(t, svc, "payjp:ch_1:refund:1100"); c.PayerOrgID != "org_7" {
+		t.Fatalf("refund = %+v", c)
 	}
 	credit.ProviderID, credit.OriginalID = "cn_2", "in_manual" // 契約と関係ない請求書の返金は、顧客で決める
 	if ok, err := svc.ApplyInvoiceFrom(ctx, ownerReader{meta: none}, credit); !ok || err != nil {

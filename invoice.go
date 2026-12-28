@@ -189,15 +189,19 @@ func (s *Service) ApplyInvoiceFrom(ctx context.Context, p any, snap InvoiceSnaps
 // 契約にも billing の顧客にも結び付かない請求書（決済サービスで別に作ったもの）は記録しない。
 // 決済サービスが請求書を出さない支払いは、Issuer が無ければ記録しない（後から設定すれば、突き合わせで発行される）。
 func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (changed bool, err error) {
-	if snap.Unissued && (s.Issuer == nil || snap.IssuedAt.Before(s.Issuer.Since)) {
-		// 新しくは発行しない。発行済みなら、後から設定を変えても返金の書類は出す（発行者と税率は元の請求書のものを使う）
-		if _, ok, err := s.Store.Invoice(ctx, InvoiceID(snap.Provider, snap.ProviderID)); err != nil || !ok {
-			return false, err
-		}
-	}
-	orgID, payerID, err := s.invoiceOwner(ctx, snap)
+	id := InvoiceID(snap.Provider, snap.ProviderID)
+	rec, found, err := s.Store.Invoice(ctx, id)
 	if err != nil {
 		return false, err
+	}
+	if snap.Unissued && !found && (s.Issuer == nil || snap.IssuedAt.Before(s.Issuer.Since)) {
+		return false, nil // 新しくは発行しない。発行済みなら、後から設定を変えても返金の書類は出す
+	}
+	orgID, payerID := rec.OrgID, rec.PayerOrgID
+	if !found { // 記録した後で契約が読めなくなっても、相手は変わらない
+		if orgID, payerID, err = s.invoiceOwner(ctx, snap); err != nil {
+			return false, err
+		}
 	}
 	if payerID == "" {
 		// メタデータが読めて org_id が無ければ、billing の契約ではない。読めていないなら、まだ言い切れない
@@ -207,7 +211,6 @@ func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (chang
 		s.log().Info("billing: ignoring an invoice that belongs to no billing customer", "provider", snap.Provider, "invoice", snap.ProviderID)
 		return false, nil
 	}
-	id := InvoiceID(snap.Provider, snap.ProviderID)
 	err = s.Store.UpdateInvoice(ctx, id, func(cur Invoice, found bool) ([]Invoice, error) {
 		changed = false
 		if found && !cur.SelfIssued {
@@ -219,6 +222,9 @@ func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (chang
 		next := cur
 		if !found || !cur.SelfIssued { // 発行した書類は書き換えない
 			next = newInvoice(snap, id, orgID, payerID)
+			if next.SubscriptionID == "" {
+				next.SubscriptionID = cur.SubscriptionID // 元の請求書から読んだ契約は、書類には載っていない
+			}
 			if snap.Unissued {
 				if err := s.Issuer.issue(&next); err != nil {
 					return nil, err

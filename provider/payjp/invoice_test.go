@@ -58,6 +58,8 @@ func TestListInvoicesAndRefundHistory(t *testing.T) {
 			w.Write([]byte(`{"id":"sub_1","metadata":{"org_id":"org_1"}}`))
 		case "/v1/subscriptions/sub_2":
 			w.Write([]byte(`{"id":"sub_2","metadata":null}`))
+		case "/v1/subscriptions/sub_gone":
+			w.WriteHeader(http.StatusNotFound)
 		case "/v1/events":
 			if q.Get("resource_id") != "ch_1" || q.Get("type") != "charge.refunded" {
 				t.Errorf("query = %v", q)
@@ -79,7 +81,7 @@ func TestListInvoicesAndRefundHistory(t *testing.T) {
 	if err != nil || len(ids) != 2 || ids[0] != "ch_1" || ids[1] != "ch_2" {
 		t.Fatalf("ids = %v %v", ids, err)
 	}
-	for sub, org := range map[string]string{"sub_1": "org_1", "sub_2": ""} {
+	for sub, org := range map[string]string{"sub_1": "org_1", "sub_2": "", "sub_gone": ""} {
 		id, meta, err := p.InvoiceOwner(context.Background(), billing.InvoiceSnapshot{SubscriptionID: sub})
 		if err != nil || id != sub || meta == nil || meta["org_id"] != org {
 			t.Errorf("owner of %s = %q %v %v", sub, id, meta, err)
