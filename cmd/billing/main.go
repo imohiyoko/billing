@@ -63,7 +63,7 @@ func run(logger *slog.Logger) error {
 		logger.Warn("billing: BILLING_DATABASE_URL is not set; using the in-memory store, state is lost on restart")
 		store = memory.New()
 	}
-	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, CRM: cfg.crm, Logger: logger}
+	svc := &billing.Service{Store: store, Catalog: catalog, Sink: cfg.sink, CRM: cfg.crm, Issuer: cfg.issuer, Logger: logger}
 	go loop(ctx, svc, logger)
 	if cfg.reconcileEvery > 0 {
 		go reconcileLoop(ctx, svc, cfg, logger)
@@ -135,6 +135,11 @@ func reconcileLoop(ctx context.Context, svc *billing.Service, cfg config, logger
 		for _, l := range cfg.listers {
 			rep, err := svc.ReconcileProvider(ctx, l)
 			logReport(logger, "provider:"+l.Name(), rep, err)
+			// 請求書は契約の記録から相手を決めるので、契約の後に見る
+			if il, ok := l.(billing.InvoiceLister); ok {
+				rep, err := svc.ReconcileInvoices(ctx, il)
+				logReport(logger, "invoices:"+l.Name(), rep, err)
+			}
 		}
 		if reader != nil {
 			rep, err := svc.ReconcileSink(ctx, reader)
@@ -164,6 +169,7 @@ type config struct {
 	providers   []billing.Provider
 	sink        billing.Sink
 	crm         billing.CRM
+	issuer      *billing.Issuer
 
 	auths          []httpapi.Authenticator
 	listers        []billing.SubscriptionLister
@@ -183,6 +189,9 @@ func load(env func(string) string) (config, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	if s := env("STRIPE_WEBHOOK_SECRET"); s != "" {
 		p := &stripe.Provider{WebhookSecret: s, SecretKey: env("STRIPE_SECRET_KEY"), Client: client}
+		if err := loadStripeTax(env, p); err != nil {
+			return c, err
+		}
 		c.providers = append(c.providers, p)
 		if p.SecretKey != "" {
 			c.listers = append(c.listers, p)
@@ -203,6 +212,11 @@ func load(env func(string) string) (config, error) {
 		}
 		c.auths = append(c.auths, a)
 	}
+	issuer, err := loadIssuer(env)
+	if err != nil {
+		return c, err
+	}
+	c.issuer = issuer
 	u, err := loadUsage(env)
 	if err != nil {
 		return c, err

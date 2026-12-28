@@ -170,11 +170,56 @@ type Subscription struct {
 	Status       Status
 	EndsAt       *time.Time // 解約済みで、この時刻に終える
 	LastEventAt  time.Time  // 反映した最新のスナップショットの時刻
+	// Plans はプランの移り変わり（古い順）。請求書に、支払いのときのプランを書くために持つ。
+	Plans []PlanPeriod
 
 	// Refs はこの契約に付ける外部の ID（営業側の商談など）。CustomerRefs は負担する相手（顧客）に付ける外部の ID
 	// （決済サービスの顧客、営業側の取引先など）。どちらも保存のときに足すだけで、消さない。
 	Refs         []ExternalRef
 	CustomerRefs []ExternalRef
+}
+
+// PlanPeriod は、契約が Since から PlanID だったこと。
+type PlanPeriod struct {
+	PlanID string
+	Since  time.Time
+	// After は、前のプランだったと最後に確かめた時刻（最初のプランではゼロ値）。変更のイベントを取りこぼすと、Since は変更に
+	// 気づいた時刻になるので、After と Since の間がどちらのプランだったかは言い切れない。
+	After time.Time
+}
+
+// planSlack は、支払いと、それで始まる・更新される契約のイベントとの、時刻のずれの許容。
+const planSlack = time.Minute
+
+// PlanAt は支払いの時刻 t のプランを返す。記録より前のことや、どちらのプランか言い切れないときは false。
+// ほかのプランに変えて元に戻した間のイベントを取りこぼすと、記録に残らないので気づけない。
+func (s Subscription) PlanAt(t time.Time) (string, bool) {
+	if t.Sub(s.LastEventAt) > planSlack {
+		return "", false // 支払いまで契約を確かめていない。プランの変更のイベントが、まだ届いていないのかもしれない
+	}
+	for i := len(s.Plans) - 1; i >= 0; i-- {
+		p := s.Plans[i]
+		if !t.Before(p.Since) {
+			return p.PlanID, true
+		}
+		nearStart := p.Since.Sub(t) <= planSlack
+		if i == 0 {
+			if nearStart {
+				return p.PlanID, true
+			}
+			return "", false
+		}
+		if !t.After(p.After) {
+			continue
+		}
+		switch nearEnd := t.Sub(p.After) <= planSlack; {
+		case nearStart && !nearEnd:
+			return p.PlanID, true
+		case nearStart || !nearEnd:
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // Customer は billing の顧客。負担する相手（PayerOrgID）1 つに対応し、外部の ID を種類ごとにいくつでも持てる。

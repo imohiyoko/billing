@@ -28,6 +28,8 @@ create table if not exists billing_subscriptions (
 );
 -- 買い足したサービスアカウントの枠の数（後から足した列）
 alter table billing_subscriptions add column if not exists machine_seats integer not null default 0;
+-- プランの移り変わり（billing.PlanPeriod の JSON。後から足した列）
+alter table billing_subscriptions add column if not exists plans jsonb not null default '[]';
 create index if not exists billing_subscriptions_ends_at on billing_subscriptions (ends_at) where ends_at is not null;
 
 -- 外部のシステムの ID（決済サービスの顧客、営業側の取引先・商談など）。1 つの ID の持ち主は 1 つだけ
@@ -56,3 +58,19 @@ create table if not exists billing_outbox (
     created_at      timestamptz not null
 );
 create index if not exists billing_outbox_pending on billing_outbox (seq) where not dead;
+
+-- 請求書と返金の書類。body は billing.Invoice の JSON。並べ替えの照合順はサーバーの設定に左右されないようにする
+create table if not exists billing_invoices (
+    id           text collate "C" primary key, -- <決済サービス>:<請求書や支払いの ID>
+    payer_org_id text not null,
+    issued_at    timestamptz not null,
+    body         jsonb not null
+);
+create index if not exists billing_invoices_payer on billing_invoices (payer_org_id, issued_at desc, id desc);
+create index if not exists billing_invoices_issued_at on billing_invoices (issued_at desc, id desc);
+
+-- billing が発行する書類の番号（種類ごとの最後の番号）
+create table if not exists billing_invoice_numbers (
+    kind text primary key,
+    last bigint not null
+);

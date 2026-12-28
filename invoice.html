@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>{{template "title" .}} {{.Number}}</title>
+<style>
+  @page { size: A4; margin: 20mm; }
+  body { font-family: "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP", sans-serif; color: #111; max-width: 170mm; margin: 2em auto; line-height: 1.6; }
+  @media print { body { margin: 0; } }
+  h1 { font-size: 1.6em; margin: 0 0 1em; }
+  .head { display: flex; justify-content: space-between; gap: 2em; margin-bottom: 2em; }
+  .recipient { font-size: 1.2em; border-bottom: 1px solid #111; align-self: flex-start; min-width: 45%; overflow-wrap: anywhere; }
+  .issuer { text-align: right; overflow-wrap: anywhere; }
+  .total { font-size: 1.4em; font-weight: bold; margin: 1em 0; }
+  table { width: 100%; border-collapse: collapse; margin: 1em 0; }
+  th, td { border: 1px solid #999; padding: .5em .7em; text-align: left; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  th { background: #f2f2f2; }
+</style>
+</head>
+<body>
+<h1>{{template "title" .}}</h1>
+<div class="head">
+  <div class="recipient">{{.Recipient}}</div>
+  <div class="issuer">
+    <div>{{.IssuerName}}</div>
+    {{- if .RegistrationNumber}}
+    <div>登録番号: {{.RegistrationNumber}}</div>
+    {{- end}}
+    <div>番号: {{.Number}}</div>
+    {{- if .Credit}}
+    <div>返金日: {{date .IssuedAt}}</div>
+    {{- else}}
+    <div>取引日: {{date .IssuedAt}}</div>
+    {{- end}}
+  </div>
+</div>
+<div class="total">{{if .Credit}}返金額{{else}}お支払い額{{end}} {{yen .Total}}{{if .Taxes}}（税込）{{end}}</div>
+<table>
+  <tr><th>内容</th>{{if .Credit}}<th>元の取引</th>{{end}}<th class="n">金額{{if .Taxes}}（税込）{{end}}</th></tr>
+  <tr><td>{{.Description}}</td>{{if .Credit}}<td>{{date .Original.IssuedAt}}（{{.Original.Number}}）</td>{{end}}<td class="n">{{yen .Total}}</td></tr>
+</table>
+{{- if .Taxes}}
+<table>
+  <tr><th>税率</th><th class="n">対象額（税込）</th><th class="n">消費税額等</th></tr>
+  {{- range .Taxes}}
+  <tr><td>{{percent .RateBps}}%</td><td class="n">{{yen (add .Taxable .Amount)}}</td><td class="n">{{yen .Amount}}</td></tr>
+  {{- end}}
+</table>
+{{- end}}
+{{- if not .Credit}}
+<p>上記の金額を{{date .IssuedAt}}に領収しました。</p>
+{{- end}}
+</body>
+</html>
+{{define "title"}}{{if .Credit}}{{if .RegistrationNumber}}適格返還請求書{{else}}返金明細書{{end}}{{else}}{{if .RegistrationNumber}}適格請求書 兼 領収書{{else}}請求書 兼 領収書{{end}}{{end}}{{end}}

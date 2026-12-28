@@ -20,12 +20,13 @@ const (
 //	{"prices": [
 //	  {"provider": "stripe", "price": "price_123", "plan": "pln_docs_pro"},
 //	  {"provider": "stripe", "price": "price_456", "plan": "pln_docs_pro", "role": "machine_seats"}
-//	]}
+//	], "plans": [{"plan": "pln_docs_pro", "name": "Docs Pro"}]}
 //
-// plan は反映先のプランの ID で、billing はただの文字列として扱う。role を省いた価格はプランそのもの（base）。
+// plans は請求書に書くプランの名前で、省ける。plan は反映先のプランの ID で、billing はただの文字列として扱う。role を省いた価格はプランそのもの（base）。
 type StaticCatalog struct {
-	m   map[[2]string]catalogEntry
-	rev map[[3]string]string // (provider, role, plan) -> price。同じ役割で同じプランに価格が 2 つ以上あれば空（決められない）
+	m     map[[2]string]catalogEntry
+	rev   map[[3]string]string // (provider, role, plan) -> price。同じ役割で同じプランに価格が 2 つ以上あれば空（決められない）
+	names map[string]string    // plan -> 名前
 }
 
 type catalogEntry struct{ plan, role string }
@@ -37,6 +38,10 @@ type catalogFile struct {
 		Plan     string `json:"plan"`
 		Role     string `json:"role"`
 	} `json:"prices"`
+	Plans []struct {
+		Plan string `json:"plan"`
+		Name string `json:"name"`
+	} `json:"plans"`
 }
 
 // LoadCatalog は r から StaticCatalog を読む。
@@ -47,7 +52,7 @@ func LoadCatalog(r io.Reader) (*StaticCatalog, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("billing: catalog: %w", err)
 	}
-	c := &StaticCatalog{m: map[[2]string]catalogEntry{}, rev: map[[3]string]string{}}
+	c := &StaticCatalog{m: map[[2]string]catalogEntry{}, rev: map[[3]string]string{}, names: map[string]string{}}
 	for i, p := range f.Prices {
 		if p.Provider == "" || p.Price == "" || p.Plan == "" {
 			return nil, fmt.Errorf("billing: catalog: prices[%d]: provider, price and plan are required", i)
@@ -71,7 +76,22 @@ func LoadCatalog(r io.Reader) (*StaticCatalog, error) {
 			c.rev[r] = p.Price
 		}
 	}
+	for i, p := range f.Plans {
+		if p.Plan == "" || p.Name == "" {
+			return nil, fmt.Errorf("billing: catalog: plans[%d]: plan and name are required", i)
+		}
+		if _, dup := c.names[p.Plan]; dup {
+			return nil, fmt.Errorf("billing: catalog: plans[%d]: duplicate %s", i, p.Plan)
+		}
+		c.names[p.Plan] = p.Name
+	}
 	return c, nil
+}
+
+// PlanName はプランの名前を返す（設定に無ければ false）。
+func (c *StaticCatalog) PlanName(planID string) (string, bool) {
+	n, ok := c.names[planID]
+	return n, ok
 }
 
 // Plan は Catalog を満たす。プランそのものの価格（base）だけを引く。

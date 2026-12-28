@@ -33,6 +33,7 @@ type Options struct {
 const (
 	ScopeCheckout = "billing:checkout"
 	ScopePortal   = "billing:portal"
+	ScopeInvoices = "billing:invoices"
 )
 
 // Caller は API の呼び出し元。
@@ -90,7 +91,7 @@ func (k staticKey) Authenticate(_ context.Context, token string) (Caller, error)
 // maxBody は Webhook の本文の上限。
 const maxBody = 1 << 20
 
-// Handler は POST /webhooks/{provider}、GET /healthz、POST /v1/checkout、POST /v1/portal を受ける。
+// Handler は POST /webhooks/{provider}、GET /healthz、購入の入り口と請求書の API（/v1/...）を受ける。
 func Handler(svc *billing.Service, providers []billing.Provider, opts Options) http.Handler {
 	logger := opts.Logger
 	if logger == nil {
@@ -134,6 +135,21 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 				return
 			}
 		}
+		if ip, ok := p.(billing.InvoiceProvider); ok {
+			invs, err := ip.ParseInvoiceWebhook(r.Header, body)
+			if err != nil {
+				logger.Error("billing: could not parse invoice webhook", "provider", p.Name(), "err", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			for _, s := range invs {
+				if _, err := svc.ApplyInvoiceFrom(r.Context(), p, s); err != nil {
+					logger.Error("billing: could not apply invoice webhook", "provider", p.Name(), "invoice", s.ProviderID, "err", err)
+					http.Error(w, "could not apply", http.StatusInternalServerError)
+					return
+				}
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	var auths []Authenticator
@@ -145,6 +161,9 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 		api := &api{svc: svc, providers: byName, auths: auths, logger: logger, usage: opts.Usage}
 		mux.HandleFunc("POST /v1/checkout", api.auth(ScopeCheckout, api.checkout))
 		mux.HandleFunc("POST /v1/portal", api.auth(ScopePortal, api.portal))
+		mux.HandleFunc("GET /v1/invoices", api.auth(ScopeInvoices, api.invoices))
+		mux.HandleFunc("GET /v1/invoices/{id}", api.auth(ScopeInvoices, api.invoice))
+		mux.HandleFunc("POST /v1/invoices/{id}/document", api.auth(ScopeInvoices, api.invoiceDocument))
 	}
 	return mux
 }
@@ -279,12 +298,25 @@ func (a *api) portal(w http.ResponseWriter, r *http.Request, c Caller) {
 }
 
 func (a *api) reply(w http.ResponseWriter, u string, err error) {
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"url": u})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// fail は決済サービスを呼ぶ API の失敗を返す。
+func (a *api) fail(w http.ResponseWriter, err error) {
 	switch {
-	case err == nil:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"url": u})
 	case errors.Is(err, billing.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, billing.ErrNoDescription):
+		writeError(w, http.StatusConflict, "description_required", err.Error())
 	case errors.Is(err, billing.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, billing.ErrUnsupported):

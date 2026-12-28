@@ -88,8 +88,10 @@ type Service struct {
 	Catalog Catalog
 	Sink    Sink
 	CRM     CRM // nil なら営業側には送らない
-	Logger  *slog.Logger
-	Now     func() time.Time
+	// Issuer は、決済サービスが請求書を出さない支払いの請求書を billing が発行するときの発行者。nil なら発行しない
+	Issuer *Issuer
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 func (s *Service) now() time.Time {
@@ -122,6 +124,7 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			if !found {
 				sub = Subscription{ID: subID, Provider: snap.Provider, ProviderID: snap.SubscriptionID}
 			}
+			confirmed := sub.LastEventAt
 			sub.CustomerID = snap.CustomerID
 			sub.LastEventAt = snap.OccurredAt
 			if sub.OrgID == "" {
@@ -134,6 +137,13 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			next, ops, err := plan(sub, snap, t)
 			if err != nil {
 				return sub, nil, err
+			}
+			if n := len(next.Plans); next.PlanID != "" && (n == 0 || next.Plans[n-1].PlanID != next.PlanID) {
+				p := PlanPeriod{PlanID: next.PlanID, Since: snap.OccurredAt.UTC()}
+				if n > 0 {
+					p.After = confirmed.UTC()
+				}
+				next.Plans = append(slices.Clone(next.Plans), p)
 			}
 			next.Refs, next.CustomerRefs = refsFrom(snap)
 			if s.CRM != nil {

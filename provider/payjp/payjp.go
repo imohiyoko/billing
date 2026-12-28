@@ -7,7 +7,6 @@
 package payjp
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,7 +32,7 @@ type Provider struct {
 	// WebhookToken は管理画面に出る Webhook のトークン（whook_...）。PAY.JP は署名をしないので、このトークンを比べる。
 	WebhookToken string
 
-	// SecretKey は API の秘密鍵（sk_...）。突き合わせで定期課金の一覧を読むときだけ使う。
+	// SecretKey は API の秘密鍵（sk_...）。突き合わせと、支払いの定期課金を調べるときだけ使う。
 	SecretKey string
 	APIBase   string // 空なら DefaultAPIBase
 	Client    *http.Client
@@ -65,9 +64,8 @@ type subscription struct {
 
 // ParseWebhook は billing.Provider を満たす。
 func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot, error) {
-	got := h.Get("X-Payjp-Webhook-Token")
-	if p.WebhookToken == "" || subtle.ConstantTimeCompare([]byte(got), []byte(p.WebhookToken)) != 1 {
-		return nil, fmt.Errorf("%w: X-Payjp-Webhook-Token mismatch", billing.ErrUnauthenticated)
+	if err := p.verify(h); err != nil {
+		return nil, err
 	}
 	var ev event
 	if err := json.Unmarshal(body, &ev); err != nil {
