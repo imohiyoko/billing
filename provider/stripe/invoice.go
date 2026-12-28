@@ -92,6 +92,19 @@ func firstNonZero(ts ...int64) time.Time {
 	return time.Time{}
 }
 
+// subscription は請求書の契約を返す。メタデータは請求書にいつも載るので、無いのは「読めない」ではなく「空」。
+func (in invoice) subscription() subscriptionDetails {
+	sub := in.Parent.Subscription
+	if sub.Subscription == "" {
+		sub = in.SubscriptionDetails
+		sub.Subscription = in.Subscription
+	}
+	if sub.Metadata == nil {
+		sub.Metadata = map[string]string{}
+	}
+	return sub
+}
+
 // snapshot は請求書をスナップショットに変える。確定していない下書きは ok = false。
 func (in invoice) snapshot() (snap billing.InvoiceSnapshot, ok bool, err error) {
 	if in.ID == "" || in.Status == "" || in.Status == "draft" {
@@ -103,14 +116,7 @@ func (in invoice) snapshot() (snap billing.InvoiceSnapshot, ok bool, err error) 
 	default:
 		return snap, false, fmt.Errorf("stripe: invoice %s has unknown status %q", in.ID, in.Status)
 	}
-	sub := in.Parent.Subscription
-	if sub.Subscription == "" {
-		sub = in.SubscriptionDetails
-		sub.Subscription = in.Subscription
-	}
-	if sub.Subscription != "" && sub.Metadata == nil {
-		sub.Metadata = map[string]string{} // 請求書にいつも載るので、無いのは「読めない」ではなく「空」
-	}
+	sub := in.subscription()
 	return billing.InvoiceSnapshot{Provider: Name, ProviderID: in.ID, Kind: billing.InvoiceBill, SubscriptionID: sub.Subscription,
 		CustomerID: in.Customer, Metadata: sub.Metadata, Number: in.Number, Status: status, Currency: in.Currency, Total: in.Total,
 		Taxes:    taxLines(in.TotalTaxes, in.TotalTaxAmounts),
@@ -188,6 +194,24 @@ func (p *Provider) ListInvoices(ctx context.Context, now time.Time, fn func(bill
 		fn(cn.snapshot())
 		return nil
 	})
+}
+
+// InvoiceOwner は billing.InvoiceOwnerReader を満たす。クレジットノートには契約が載っていないので、元の請求書を読む。
+func (p *Provider) InvoiceOwner(ctx context.Context, snap billing.InvoiceSnapshot) (string, map[string]string, error) {
+	id := snap.ProviderID
+	if snap.Kind == billing.InvoiceCredit {
+		id = snap.OriginalID
+	}
+	b, err := p.call(ctx, http.MethodGet, "/v1/invoices/"+url.PathEscape(id), nil)
+	if err != nil {
+		return "", nil, err
+	}
+	var in invoice
+	if err := json.Unmarshal(b, &in); err != nil {
+		return "", nil, fmt.Errorf("stripe: invoice %s: %w", id, err)
+	}
+	sub := in.subscription()
+	return sub.Subscription, sub.Metadata, nil
 }
 
 // InvoiceURL は billing.InvoiceLinker を満たす。PDF の URL を返す（期限があるので毎回読む）。

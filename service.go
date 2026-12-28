@@ -140,8 +140,8 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			}
 			if n := len(next.Plans); next.PlanID != "" && (n == 0 || next.Plans[n-1].PlanID != next.PlanID) {
 				p := PlanPeriod{PlanID: next.PlanID, Since: snap.OccurredAt.UTC()}
-				if snap.observed && n > 0 {
-					p.After = confirmed
+				if n > 0 {
+					p.After = confirmed.UTC()
 				}
 				next.Plans = append(slices.Clone(next.Plans), p)
 			}

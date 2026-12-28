@@ -103,6 +103,8 @@ func TestInvoiceAPI(t *testing.T) {
 		{"GET", "/v1/invoices/payjp:ch_2", "org1", "", http.StatusNotFound},
 		{"POST", "/v1/invoices/payjp:ch_2/document", "org1", doc, http.StatusNotFound},
 		{"POST", "/v1/invoices/payjp:ch_1/document", "org1", `{}`, http.StatusBadRequest},
+		{"POST", "/v1/invoices/payjp:ch_1/document", "org1", `{"recipient":"x","description":"うその内容"}`, http.StatusForbidden},
+		{"POST", "/v1/invoices/payjp:ch_1/document", "crm", `{"recipient":"x","description":"Pro プラン"}`, http.StatusOK},
 	} {
 		if got, b := call(c.method, c.path, c.token, c.body); got != c.want {
 			t.Errorf("%s %s as %s = %d %s, want %d", c.method, c.path, c.token, got, b, c.want)

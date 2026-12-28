@@ -112,6 +112,24 @@ func (p *Provider) ListInvoices(ctx context.Context, now time.Time, fn func(bill
 	return nil
 }
 
+// InvoiceOwner は billing.InvoiceOwnerReader を満たす。支払いにはメタデータが載っていないので、定期課金を読む。
+func (p *Provider) InvoiceOwner(ctx context.Context, snap billing.InvoiceSnapshot) (string, map[string]string, error) {
+	b, err := p.get(ctx, "/v1/subscriptions/"+url.PathEscape(snap.SubscriptionID), nil)
+	if err != nil {
+		return "", nil, err
+	}
+	var sub struct {
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(b, &sub); err != nil {
+		return "", nil, fmt.Errorf("payjp: subscription %s: %w", snap.SubscriptionID, err)
+	}
+	if sub.Metadata == nil {
+		sub.Metadata = map[string]string{}
+	}
+	return snap.SubscriptionID, sub.Metadata, nil
+}
+
 // RefundHistory は billing.RefundHistorian を満たす。支払いには返金の日付が無いので、返金のイベントから読む。
 func (p *Provider) RefundHistory(ctx context.Context, chargeID string) ([]billing.InvoiceSnapshot, error) {
 	var out []billing.InvoiceSnapshot

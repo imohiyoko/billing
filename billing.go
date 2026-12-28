@@ -48,9 +48,6 @@ type Snapshot struct {
 	State        SubState
 	PeriodEnd    time.Time         // 今の期間の終わり（分からなければゼロ値）
 	Metadata     map[string]string // 契約に付けた値。org_id と payer_org_id を読む
-
-	// observed は突き合わせで読んだもの。OccurredAt は読んだ時刻で、変わった時刻ではない。
-	observed bool
 }
 
 // Item は契約の品目（決済サービスの価格と数量）。
@@ -186,22 +183,35 @@ type Subscription struct {
 type PlanPeriod struct {
 	PlanID string
 	Since  time.Time
-	// After は、突き合わせで変更に気づいたときの、その前に確かめた最後の時刻。After と Since の間のプランは分からない。
-	// イベントで知った変更ではゼロ値。
+	// After は、前のプランだったと最後に確かめた時刻（最初のプランではゼロ値）。変更のイベントを取りこぼすと、Since は変更に
+	// 気づいた時刻になるので、After と Since の間がどちらのプランだったかは言い切れない。
 	After time.Time
 }
 
-// planSlack は、支払いと契約のイベントの時刻のずれの許容。支払いは、それで始まる契約やプランの変更より少し先に記録される。
+// planSlack は、支払いと、それで始まる・更新される契約のイベントとの、時刻のずれの許容。
 const planSlack = time.Minute
 
-// PlanAt は支払いの時刻 t のプランを返す。記録より前のことなど、分からなければ false。
+// PlanAt は支払いの時刻 t のプランを返す。記録より前のことや、どちらのプランか言い切れないときは false。
 func (s Subscription) PlanAt(t time.Time) (string, bool) {
 	for i := len(s.Plans) - 1; i >= 0; i-- {
 		p := s.Plans[i]
-		if !p.Since.After(t.Add(planSlack)) {
+		if !t.Before(p.Since) {
 			return p.PlanID, true
 		}
-		if !p.After.IsZero() && t.After(p.After) {
+		nearStart := p.Since.Sub(t) <= planSlack
+		if i == 0 {
+			if nearStart {
+				return p.PlanID, true
+			}
+			return "", false
+		}
+		if !t.After(p.After) {
+			continue
+		}
+		switch nearEnd := t.Sub(p.After) <= planSlack; {
+		case nearStart && !nearEnd:
+			return p.PlanID, true
+		case nearStart || !nearEnd:
 			return "", false
 		}
 	}

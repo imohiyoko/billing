@@ -141,6 +141,11 @@ func (a *api) invoiceDocument(w http.ResponseWriter, r *http.Request, c Caller) 
 	if !ok {
 		return
 	}
+	if in.Description != "" && !c.All && c.OrgID != "" {
+		// 内容は発行者の書類に残るので、買い手の側の呼び出し元には決めさせない
+		writeError(w, http.StatusForbidden, "forbidden", "a caller that belongs to an org cannot set the description")
+		return
+	}
 	a.logger.Info("billing: invoice document", "caller", c.ID, "invoice", inv.ID)
 	doc, err := a.svc.InvoiceDocument(r.Context(), a.providers, inv.ID, in.Recipient, in.Description)
 	switch {

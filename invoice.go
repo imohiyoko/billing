@@ -159,8 +159,30 @@ type InvoiceLinker interface {
 	InvoiceURL(ctx context.Context, kind InvoiceKind, providerID string) (string, error)
 }
 
-// ErrUnknownSubscription は請求書の契約が billing の記録に無い。契約のイベントが先に要るので、決済サービスに再送させる。
-var ErrUnknownSubscription = errors.New("billing: invoice is for an unknown subscription")
+// InvoiceOwnerReader は、請求書や支払いそのものに載っていない契約を読める決済サービス。
+type InvoiceOwnerReader interface {
+	// InvoiceOwner は snap の契約 ID とメタデータを読む。返金の書類では、元の請求書の契約を読む。
+	// 契約と関係なければ ID は空。読めたときのメタデータは、空でも nil にしない。
+	InvoiceOwner(ctx context.Context, snap InvoiceSnapshot) (subscriptionID string, metadata map[string]string, err error)
+}
+
+// ErrUnknownOwner は、請求書が billing の契約のものか分からない（契約や元の請求書が記録に無く、メタデータも読めていない）。
+var ErrUnknownOwner = errors.New("billing: cannot tell whose invoice this is")
+
+// ApplyInvoiceFrom は ApplyInvoice と同じ。請求書だけで相手が分からなければ、決済サービス p に契約を聞いて決める。
+func (s *Service) ApplyInvoiceFrom(ctx context.Context, p any, snap InvoiceSnapshot) (changed bool, err error) {
+	changed, err = s.ApplyInvoice(ctx, snap)
+	r, ok := p.(InvoiceOwnerReader)
+	if !ok || !errors.Is(err, ErrUnknownOwner) {
+		return changed, err
+	}
+	id, meta, readErr := r.InvoiceOwner(ctx, snap)
+	if readErr != nil {
+		return false, errors.Join(err, readErr)
+	}
+	snap.SubscriptionID, snap.Metadata = id, meta
+	return s.ApplyInvoice(ctx, snap)
+}
 
 // ApplyInvoice はスナップショットを請求書の記録に反映し、記録が変わったかを返す。
 //
@@ -178,9 +200,9 @@ func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (chang
 		return false, err
 	}
 	if payerID == "" {
-		// メタデータが読めて org_id が無ければ、billing の契約ではない。読めないなら、契約のイベントより先に届いたのかもしれない
-		if snap.SubscriptionID != "" && snap.Metadata == nil {
-			return false, fmt.Errorf("%w: %s", ErrUnknownSubscription, SubscriptionID(snap.Provider, snap.SubscriptionID))
+		// メタデータが読めて org_id が無ければ、billing の契約ではない。読めていないなら、まだ言い切れない
+		if (snap.SubscriptionID != "" || snap.OriginalID != "") && snap.Metadata == nil {
+			return false, fmt.Errorf("%w: %s", ErrUnknownOwner, InvoiceID(snap.Provider, snap.ProviderID))
 		}
 		s.log().Info("billing: ignoring an invoice that belongs to no billing customer", "provider", snap.Provider, "invoice", snap.ProviderID)
 		return false, nil
@@ -238,6 +260,9 @@ func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID
 		inv, ok, err := s.Store.Invoice(ctx, InvoiceID(snap.Provider, snap.OriginalID))
 		if err != nil || ok {
 			return inv.OrgID, inv.PayerOrgID, err
+		}
+		if snap.Metadata == nil {
+			return "", "", nil // 顧客が同じでも、元の請求書は billing と関係ないかもしれない
 		}
 	}
 	if snap.CustomerID != "" {
@@ -316,11 +341,9 @@ func (s *Service) planName(planID string) string {
 }
 
 // ReconcileInvoices は決済サービス p の請求書の一覧で、取りこぼした請求書と返金を記録に足す。
+// Issuer が無くても、発行済みの請求書の返金には書類が要るので読む。
 func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (ReconcileReport, error) {
 	var rep ReconcileReport
-	if pr, ok := p.(Provider); ok && !pr.Capabilities().Invoices && s.Issuer == nil {
-		return rep, nil // 発行しない設定なので、新しく記録するものがない（発行済みのものの返金は Webhook で受ける）
-	}
 	start := s.now()
 	err := p.ListInvoices(ctx, start, func(snap InvoiceSnapshot, err error) {
 		if err != nil {
@@ -330,7 +353,7 @@ func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (Recon
 		snap.Provider, snap.OccurredAt = p.Name(), start
 		id := InvoiceID(snap.Provider, snap.ProviderID)
 		rep.Checked++
-		changed, err := s.ApplyInvoice(ctx, snap)
+		changed, err := s.ApplyInvoiceFrom(ctx, p, snap)
 		if err == nil && snap.Unissued && snap.Refunded > 0 {
 			var more bool
 			more, err = s.catchUpRefunds(ctx, p, snap)
@@ -360,7 +383,7 @@ func (s *Service) catchUpRefunds(ctx context.Context, p InvoiceLister, snap Invo
 			return false, err
 		}
 		for _, r := range history {
-			c, err := s.ApplyInvoice(ctx, r)
+			c, err := s.ApplyInvoiceFrom(ctx, p, r)
 			if err != nil {
 				return changed, err
 			}

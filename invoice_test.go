@@ -157,7 +157,7 @@ func TestProviderInvoices(t *testing.T) {
 	// 契約のイベントより先に届いたら、メタデータで相手を決める。メタデータも無ければ再送させる
 	early := snap(billing.InvoicePaid, day)
 	early.ProviderID, early.SubscriptionID = "in_2", "sub_new"
-	if _, err := svc.ApplyInvoice(ctx, early); !errors.Is(err, billing.ErrUnknownSubscription) {
+	if _, err := svc.ApplyInvoice(ctx, early); !errors.Is(err, billing.ErrUnknownOwner) {
 		t.Fatalf("unknown subscription: %v", err)
 	}
 	early.Metadata = map[string]string{"org_id": "org_9"}
@@ -279,6 +279,10 @@ func TestDescriptionIsThePlanAtPayment(t *testing.T) {
 		c.ProviderID, c.IssuedAt = id, paid
 		return c
 	}
+	if err := svc.Apply(ctx, billing.Snapshot{Provider: "payjp", EventID: "e1", OccurredAt: day.AddDate(0, 0, 1), SubscriptionID: "sub_1", PriceID: "p",
+		State: billing.SubActive}); err != nil {
+		t.Fatal(err)
+	}
 	apply(t, svc, at("ch_old", day.AddDate(0, 0, 1)), true)
 	apply(t, svc, at("ch_new", change.Add(-time.Second)), true)  // プランの変更のイベントより先に処理された支払い
 	apply(t, svc, at("ch_before", day.Add(-time.Second)), false) // Since より前
@@ -310,32 +314,28 @@ func TestDescriptionIsThePlanAtPayment(t *testing.T) {
 	}
 }
 
-type planLister []billing.Snapshot
-
-func (planLister) Name() string { return "payjp" }
-func (l planLister) ListSubscriptions(_ context.Context, fn func(billing.Snapshot, error)) error {
-	for _, s := range l {
-		fn(s, nil)
+// 変更のイベントを取りこぼしたかもしれない間と、変更の直前の支払いでは、プランを決めつけない。
+func TestPlanAt(t *testing.T) {
+	sub := func(after, since time.Duration) billing.Subscription {
+		return billing.Subscription{Plans: []billing.PlanPeriod{{PlanID: "pro", Since: day}, {PlanID: "max", Since: day.Add(since), After: day.Add(after)}}}
 	}
-	return nil
-}
-
-// プランの変更を突き合わせで知ったときは、いつ変わったか分からないので、その間の支払いの内容を決めつけない。
-func TestPlanChangeFoundByReconcile(t *testing.T) {
-	svc := invoiceService(t, qualified())
-	svc.Catalog, _ = billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"p","plan":"pro"},
-		{"provider":"payjp","price":"q","plan":"max"}]}`))
-	if rep, err := svc.ReconcileProvider(context.Background(), planLister{{SubscriptionID: "sub_1", PriceID: "q", State: billing.SubActive}}); err != nil || rep.Fixed != 1 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	sub, _, _ := svc.Store.Subscription(context.Background(), "payjp:sub_1")
-	found := svc.Now()
+	const h, s = time.Hour, time.Second
 	for _, c := range []struct {
-		at   time.Time
-		want string
-	}{{day.AddDate(0, 0, -1), ""}, {day, "pro"}, {day.AddDate(0, 0, 1), ""}, {found, "max"}} {
-		if got, ok := sub.PlanAt(c.at); got != c.want || ok != (c.want != "") {
-			t.Errorf("plan at %s = %q %v, want %q", c.at, got, ok, c.want)
+		after, since, at time.Duration
+		want             string
+	}{
+		{h, 9 * h, -h, ""},         // 記録より前
+		{h, 9 * h, -s, "pro"},      // 契約の始まりより少し先に記録された支払い
+		{h, 9 * h, h, "pro"},       // 確かめた時刻まで
+		{h, 9 * h, h + s, "pro"},   // 更新のイベントより少し後に記録された支払い
+		{h, 9 * h, 5 * h, ""},      // 取りこぼしたかもしれない間
+		{h, 9 * h, 9*h - s, "max"}, // 変更のための支払い
+		{h, 9 * h, 9 * h, "max"},
+		{h, h + 30*s, h, "pro"},  // 支払いの直後に変更した
+		{h, h + 30*s, h + s, ""}, // どちらの支払いか言い切れない
+	} {
+		if got, ok := sub(c.after, c.since).PlanAt(day.Add(c.at)); got != c.want || ok != (c.want != "") {
+			t.Errorf("%+v = %q %v", c, got, ok)
 		}
 	}
 }
@@ -346,24 +346,63 @@ func TestRefundAfterIssuingStops(t *testing.T) {
 	apply(t, svc, charge(0, day, time.Time{}), true)
 	svc.Issuer = nil
 	r := day.AddDate(0, 0, 1)
-	apply(t, svc, charge(1100, r, r), true)
+	other := charge(0, day, time.Time{})
+	other.ProviderID = "ch_2"
+	l := &fakeInvoiceLister{snaps: []billing.InvoiceSnapshot{charge(1100, time.Time{}, time.Time{}), other}, history: []billing.InvoiceSnapshot{charge(1100, r, r)}}
+	if rep, err := svc.ReconcileInvoices(context.Background(), l); err != nil || rep.Fixed != 1 || len(rep.Errors) != 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
 	if c := mustInvoice(t, svc, "payjp:ch_1:refund:1100"); c.Tax != 100 || c.RegistrationNumber != "T1234567890123" {
 		t.Fatalf("credit = %+v", c)
 	}
 }
 
-// billing と関係ない請求書や返金の書類では、決済サービスに再送させ続けない。元の請求書が記録に無くても、顧客が分かれば記録する。
+type ownerReader struct {
+	sub  string
+	meta map[string]string
+	err  error
+}
+
+func (o ownerReader) InvoiceOwner(context.Context, billing.InvoiceSnapshot) (string, map[string]string, error) {
+	return o.sub, o.meta, o.err
+}
+
+// billing と関係ない契約の請求書・支払い・返金は記録せず、決済サービスに再送もさせない。
 func TestForeignInvoices(t *testing.T) {
-	svc := invoiceService(t, nil)
+	ctx := context.Background()
+	svc := invoiceService(t, qualified())
 	inv := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "in_x", OccurredAt: day, Kind: billing.InvoiceBill, SubscriptionID: "sub_x",
-		Metadata: map[string]string{}, Status: billing.InvoicePaid, Currency: "jpy", Total: 1, IssuedAt: day}
+		CustomerID: "cus_1", Metadata: map[string]string{}, Status: billing.InvoicePaid, Currency: "jpy", Total: 1, IssuedAt: day}
 	apply(t, svc, inv, false)
 	credit := billing.InvoiceSnapshot{Provider: "stripe", ProviderID: "cn_1", OccurredAt: day, Kind: billing.InvoiceCredit, OriginalID: "in_x",
-		CustomerID: "cus_other", Status: billing.InvoiceIssued, Currency: "jpy", Total: 1, IssuedAt: day}
-	apply(t, svc, credit, false)
-	credit.CustomerID = "cus_1"
-	apply(t, svc, credit, true)
-	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" {
+		CustomerID: "cus_1", Status: billing.InvoiceIssued, Currency: "jpy", Total: 1, IssuedAt: day}
+	ch := charge(0, day, time.Time{})
+	ch.SubscriptionID = "sub_x"
+	none, down := map[string]string{}, errors.New("down")
+	for _, c := range []struct {
+		name    string
+		snap    billing.InvoiceSnapshot
+		reader  any
+		changed bool
+		err     error
+	}{
+		{"charge, cannot ask", ch, nil, false, billing.ErrUnknownOwner},
+		{"charge, provider down", ch, ownerReader{err: down}, false, down},
+		{"charge, foreign", ch, ownerReader{sub: "sub_x", meta: none}, false, nil},
+		{"charge, ours but not seen yet", ch, ownerReader{sub: "sub_x", meta: map[string]string{"org_id": "org_7"}}, true, nil},
+		{"credit, cannot ask", credit, nil, false, billing.ErrUnknownOwner},
+		{"credit, foreign subscription of a known customer", credit, ownerReader{sub: "sub_x", meta: none}, false, nil},
+		{"credit, original too old to be recorded", credit, ownerReader{sub: "sub_1", meta: none}, true, nil},
+	} {
+		if got, err := svc.ApplyInvoiceFrom(ctx, c.reader, c.snap); got != c.changed || !errors.Is(err, c.err) {
+			t.Errorf("%s: %v %v", c.name, got, err)
+		}
+	}
+	if c := mustInvoice(t, svc, "stripe:cn_1"); c.PayerOrgID != "org_pay" || c.OrgID != "org_1" {
 		t.Fatalf("credit = %+v", c)
+	}
+	credit.ProviderID, credit.OriginalID = "cn_2", "in_manual" // 契約と関係ない請求書の返金は、顧客で決める
+	if ok, err := svc.ApplyInvoiceFrom(ctx, ownerReader{meta: none}, credit); !ok || err != nil {
+		t.Fatalf("manual: %v %v", ok, err)
 	}
 }

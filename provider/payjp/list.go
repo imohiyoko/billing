@@ -17,10 +17,10 @@ import (
 // DefaultAPIBase は PAY.JP の API の URL。
 const DefaultAPIBase = "https://api.pay.jp"
 
-// each は一覧 path を最後まで読み、1 件ずつ fn に渡す（秘密鍵が要る）。
-func (p *Provider) each(ctx context.Context, path string, q url.Values, fn func(json.RawMessage) error) error {
+// get は API の path を読む（秘密鍵が要る）。
+func (p *Provider) get(ctx context.Context, path string, q url.Values) ([]byte, error) {
 	if p.SecretKey == "" {
-		return fmt.Errorf("%w: payjp secret key is not set", billing.ErrUnsupported)
+		return nil, fmt.Errorf("%w: payjp secret key is not set", billing.ErrUnsupported)
 	}
 	base := p.APIBase
 	if base == "" {
@@ -30,26 +30,39 @@ func (p *Provider) each(ctx context.Context, path string, q url.Values, fn func(
 	if c == nil {
 		c = http.DefaultClient
 	}
+	u := strings.TrimRight(base, "/") + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(p.SecretKey, "")
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("payjp: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return b, nil
+}
+
+// each は一覧 path を最後まで読み、1 件ずつ fn に渡す。
+func (p *Provider) each(ctx context.Context, path string, q url.Values, fn func(json.RawMessage) error) error {
 	q = maps.Clone(q)
 	q.Set("limit", "100")
 	for offset := 0; ; {
 		q.Set("offset", strconv.Itoa(offset))
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path+"?"+q.Encode(), nil)
+		b, err := p.get(ctx, path, q)
 		if err != nil {
 			return err
-		}
-		req.SetBasicAuth(p.SecretKey, "")
-		resp, err := c.Do(req)
-		if err != nil {
-			return err
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-		if err != nil {
-			return err
-		}
-		if resp.StatusCode >= 300 {
-			return fmt.Errorf("payjp: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 		var page struct {
 			Data    []json.RawMessage `json:"data"`

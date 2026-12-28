@@ -75,7 +75,7 @@ func TestListInvoicesAndURL(t *testing.T) {
 		case "/v1/credit_notes":
 			w.Write([]byte(`{"data":[` + note + `],"has_more":false}`))
 		case "/v1/invoices/in_1":
-			w.Write([]byte(`{"id":"in_1","invoice_pdf":"https://pay.stripe.com/in_1.pdf"}`))
+			w.Write([]byte(strings.Replace(newInvoice, "{", `{"invoice_pdf":"https://pay.stripe.com/in_1.pdf",`, 1)))
 		case "/v1/credit_notes/cn_1":
 			w.Write([]byte(`{"id":"cn_1","pdf":"https://pay.stripe.com/cn_1.pdf"}`))
 		default:
@@ -95,6 +95,10 @@ func TestListInvoicesAndURL(t *testing.T) {
 	})
 	if err != nil || errs != 1 || strings.Join(ids, ",") != "in_1,cn_1" {
 		t.Fatalf("ids = %v errs = %d err = %v", ids, errs, err)
+	}
+	sub, meta, err := p.InvoiceOwner(context.Background(), billing.InvoiceSnapshot{Kind: billing.InvoiceCredit, ProviderID: "cn_1", OriginalID: "in_1"})
+	if err != nil || sub != "sub_1" || meta["org_id"] != "org_1" {
+		t.Errorf("owner = %q %v %v", sub, meta, err)
 	}
 	for kind, id := range map[billing.InvoiceKind]string{billing.InvoiceBill: "in_1", billing.InvoiceCredit: "cn_1"} {
 		if u, err := p.InvoiceURL(context.Background(), kind, id); err != nil || u != "https://pay.stripe.com/"+id+".pdf" {

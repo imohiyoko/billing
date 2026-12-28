@@ -143,7 +143,7 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 				return
 			}
 			for _, s := range invs {
-				if _, err := svc.ApplyInvoice(r.Context(), s); err != nil {
+				if _, err := svc.ApplyInvoiceFrom(r.Context(), p, s); err != nil {
 					logger.Error("billing: could not apply invoice webhook", "provider", p.Name(), "invoice", s.ProviderID, "err", err)
 					http.Error(w, "could not apply", http.StatusInternalServerError)
 					return
