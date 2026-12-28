@@ -13,7 +13,7 @@ import (
 //
 // 連携先が API の呼び出しごとの使用量を報告し（RecordUsage）、billing が操作ごとの重みで単位数に直して記録する。
 // 記録は 1 分ごとの報告（MeterReport）にまとめ、決済サービスのメーターに送る（ReportMeters）。単価・無料分・請求は
-// 決済サービスの従量の価格に任せる。
+// 決済サービスの従量の価格に任せる。前払いのクレジットがあれば先に使い、足りない分だけを送る（credit.go）。
 
 // Operation は使用量を数える操作。1 回につき Units 単位を、メーター Meter に足す。
 type Operation struct {
@@ -71,7 +71,7 @@ const (
 // 使用量を数えなかった理由。
 const (
 	UsageUnknownOperation = "unknown_operation" // 操作の重みが設定に無い
-	UsageNoSubscription   = "no_subscription"   // Org に、そのメーターの従量の価格を持つ契約が無い
+	UsageNoSubscription   = "no_subscription"   // Org に、そのメーターの従量の価格を持つ契約も、クレジットも無い
 	UsageTooOld           = "too_old"
 	UsageInFuture         = "in_future"
 )
@@ -82,18 +82,31 @@ type UsageResult struct {
 	Status  UsageStatus
 	Reason  string // UsageRejected のとき
 	Units   int64  // UsageRecorded のとき、足した単位数
+	// CreditUnits は Units のうちクレジットで払った分、UncoveredUnits はクレジットが足りず、後払いにもできなかった分（請求しない）。
+	// 残りは後払い
+	CreditUnits    int64
+	UncoveredUnits int64
 }
 
 // MeterEvent は使用量の記録 1 件。単位数は受け取ったときの重みで決め、後で重みを変えても変わらない。
 type MeterEvent struct {
 	OrgID          string
 	EventID        string
-	SubscriptionID string // billing の契約 ID
+	SubscriptionID string // クレジットで足りない分を後払いにする契約（billing の契約 ID）。無ければ空
 	Meter          string
 	Operation      string
 	Quantity       int64
 	Units          int64
 	OccurredAt     time.Time
+
+	// CreditSubscriptions は、プランの無料分を充ててよい契約（使ったときに使えたもの）。記録はしない
+	CreditSubscriptions []string
+}
+
+// MeterEventResult は使用量 1 件の記録の結果。
+type MeterEventResult struct {
+	Added       bool  // もう記録があれば false
+	CreditUnits int64 // クレジットで払った単位数
 }
 
 // MeterReport は決済サービスのメーターに送る報告 1 件（同じ契約・メーター・1 分の使用量の合計）。
@@ -133,22 +146,24 @@ type MeterTotalFilter struct {
 
 // MeterTotal は操作ごとの使用量の合計。
 type MeterTotal struct {
-	Meter     string
-	Operation string
-	Quantity  int64
-	Units     int64
-	SentUnits int64 // Units のうち、決済サービスに送り終えた分
-	DeadUnits int64 // Units のうち、送れずに人が見る必要がある分
+	Meter          string
+	Operation      string
+	Quantity       int64
+	Units          int64
+	CreditUnits    int64 // Units のうち、クレジットで払った分
+	UncoveredUnits int64 // Units のうち、クレジットが足りず、後払いにもできなかった分
+	SentUnits      int64 // Units のうち、決済サービスに送り終えた分
+	DeadUnits      int64 // Units のうち、送れずに人が見る必要がある分
 }
 
 // MeterStore は使用量の記録と、決済サービスに送る報告を持つ。
 type MeterStore interface {
 	// MeterSubscriptions は従量の価格を持つ契約を ID の順に返す（終えた契約も含む。Refs は持たない）。
 	MeterSubscriptions(ctx context.Context, f MeterSubscriptionFilter) ([]Subscription, error)
-	// AddMeterEvents は使用量をまとめて 1 つのトランザクションで記録する。(OrgID, EventID) がもうあるものは記録せず、
-	// その位置に false を返す。
-	AddMeterEvents(ctx context.Context, evs []MeterEvent) ([]bool, error)
-	// BuildMeterReports は before より前に使った分で、まだ報告に入っていない使用量を、契約・メーター・分ごとの報告にまとめる。
+	// AddMeterEvents は使用量をまとめて 1 つのトランザクションで記録し、クレジットを AllocateCredits で充てる。
+	// (OrgID, EventID) がもうあるものは記録も充当もしない。結果は evs と同じ順に返す。
+	AddMeterEvents(ctx context.Context, evs []MeterEvent) ([]MeterEventResult, error)
+	// BuildMeterReports は before より前に使った分で、まだ報告に入っていない使用量の後払いの分を、契約・メーター・分ごとの報告にまとめる。
 	// 1 件の使用量は 1 つの報告にだけ入る。
 	BuildMeterReports(ctx context.Context, before time.Time) error
 	// ClaimMeterReports は送る報告を limit 件まで取り出す。取り出した報告は lease の間ほかから取り出せない。
@@ -184,13 +199,18 @@ const (
 
 func (s Subscription) live() bool { return s.Status == StatusActive || s.Status == StatusSuspended }
 
-// meterSubscription は Org の at の使用量を付ける契約を選ぶ。使える契約を先に、無ければ at より後に終えた契約を選ぶ
-// （終わる直前に使った分が、終わった後に届くため）。
-func meterSubscription(subs []Subscription, at time.Time) (Subscription, bool) {
-	if i := slices.IndexFunc(subs, Subscription.live); i >= 0 {
+// usableAt は at に使えた契約かを返す。終えた契約も、終わる直前に使った分が終わった後に届くので、終わるまでの分は含める。
+func (s Subscription) usableAt(at time.Time) bool {
+	return s.live() || s.Status == StatusEnded && !at.After(s.LastEventAt)
+}
+
+// meterSubscription は、at の使用量のうちクレジットで足りない分を後払いにする、メーター meter の従量の契約を選ぶ。
+// 使える契約を先に、無ければ at より後に終えた契約を選ぶ。
+func meterSubscription(subs []Subscription, meter string, at time.Time) (Subscription, bool) {
+	if i := slices.IndexFunc(subs, func(s Subscription) bool { return s.Meter == meter && s.live() }); i >= 0 {
 		return subs[i], true
 	}
-	i := slices.IndexFunc(subs, func(s Subscription) bool { return s.Status == StatusEnded && !at.After(s.LastEventAt) })
+	i := slices.IndexFunc(subs, func(s Subscription) bool { return s.Meter == meter && s.usableAt(at) })
 	if i < 0 {
 		return Subscription{}, false
 	}
@@ -221,7 +241,8 @@ func (s *Service) RecordUsage(ctx context.Context, in []UsageInput) ([]UsageResu
 	out := make([]UsageResult, len(in))
 	var evs []MeterEvent
 	var at []int // evs の位置から in の位置
-	subs := map[[2]string][]Subscription{}
+	subs := map[string][]Subscription{}
+	granted := map[string]bool{}
 	for i, u := range in {
 		out[i] = UsageResult{EventID: u.EventID, Status: UsageRejected}
 		if u.OccurredAt.IsZero() {
@@ -242,21 +263,43 @@ func (s *Service) RecordUsage(ctx context.Context, in []UsageInput) ([]UsageResu
 			out[i].Reason = UsageInFuture
 			continue
 		}
-		k := [2]string{u.OrgID, op.Meter}
-		if _, ok := subs[k]; !ok {
-			found, err := s.Store.MeterSubscriptions(ctx, MeterSubscriptionFilter{Meter: op.Meter, OrgID: u.OrgID})
+		if _, ok := subs[u.OrgID]; !ok {
+			found, err := s.Store.OrgSubscriptions(ctx, u.OrgID)
 			if err != nil {
 				return nil, err
 			}
-			subs[k] = found
+			subs[u.OrgID] = found
 		}
-		sub, ok := meterSubscription(subs[k], u.OccurredAt)
-		if !ok {
-			out[i].Reason = UsageNoSubscription
-			continue
+		ev := MeterEvent{OrgID: u.OrgID, EventID: u.EventID, Meter: op.Meter, Operation: op.Name, Quantity: u.Quantity,
+			Units: u.Quantity * op.Units, OccurredAt: u.OccurredAt.UTC()}
+		for _, sub := range subs[u.OrgID] {
+			if !sub.usableAt(u.OccurredAt) {
+				continue
+			}
+			for _, lot := range s.planCredits(sub, op.Meter, u.OccurredAt) {
+				if !granted[lot.ID] {
+					if _, err := s.Store.GrantCredit(ctx, lot, nil); err != nil {
+						return nil, err
+					}
+					granted[lot.ID] = true
+				}
+				ev.CreditSubscriptions = append(ev.CreditSubscriptions, sub.ID)
+			}
 		}
-		evs = append(evs, MeterEvent{OrgID: u.OrgID, EventID: u.EventID, SubscriptionID: sub.ID, Meter: op.Meter,
-			Operation: op.Name, Quantity: u.Quantity, Units: u.Quantity * op.Units, OccurredAt: u.OccurredAt.UTC()})
+		if sub, ok := meterSubscription(subs[u.OrgID], op.Meter, u.OccurredAt); ok {
+			ev.SubscriptionID = sub.ID
+		} else if len(ev.CreditSubscriptions) == 0 {
+			// クレジットを買ったことがあれば、使い切った後の使用量も記録に残す
+			lots, err := s.Store.CreditLots(ctx, u.OrgID, time.Time{})
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(lots, func(l CreditLot) bool { return l.Meter == op.Meter }) {
+				out[i].Reason = UsageNoSubscription
+				continue
+			}
+		}
+		evs = append(evs, ev)
 		at = append(at, i)
 	}
 	if len(evs) == 0 {
@@ -268,8 +311,11 @@ func (s *Service) RecordUsage(ctx context.Context, in []UsageInput) ([]UsageResu
 	}
 	for j, i := range at {
 		out[i].Status = UsageDuplicate
-		if added[j] {
-			out[i].Status, out[i].Units = UsageRecorded, evs[j].Units
+		if added[j].Added {
+			out[i].Status, out[i].Units, out[i].CreditUnits = UsageRecorded, evs[j].Units, added[j].CreditUnits
+			if evs[j].SubscriptionID == "" {
+				out[i].UncoveredUnits = evs[j].Units - added[j].CreditUnits
+			}
 		}
 	}
 	return out, nil

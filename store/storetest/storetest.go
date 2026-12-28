@@ -25,6 +25,8 @@ func Run(t *testing.T, newStore func(t *testing.T, clock *Clock) billing.Store) 
 	t.Run("Invoices", func(t *testing.T) { testInvoices(t, newStore) })
 	t.Run("Meters", func(t *testing.T) { testMeters(t, newStore) })
 	t.Run("MetersConcurrent", func(t *testing.T) { testMetersConcurrent(t, newStore) })
+	t.Run("Credits", func(t *testing.T) { testCredits(t, newStore) })
+	t.Run("CreditsConcurrent", func(t *testing.T) { testCreditsConcurrent(t, newStore) })
 }
 
 func testList(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {

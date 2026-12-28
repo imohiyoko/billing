@@ -25,6 +25,8 @@ type Store interface {
 
 	// Subscriptions は ID が after より後の契約を、ID の順に limit 件まで返す（Refs は持たない）。突き合わせに使う。
 	Subscriptions(ctx context.Context, after string, limit int) ([]Subscription, error)
+	// OrgSubscriptions は利用権を付けた相手が orgID の契約を、ID の順に返す（終えた契約も含む。Refs は持たない）。
+	OrgSubscriptions(ctx context.Context, orgID string) ([]Subscription, error)
 	// HasPending は契約 subID の送り先 dest（空は利用権の反映先）への操作で、送り終えていないものがあるかを返す。
 	HasPending(ctx context.Context, subID, dest string) (bool, error)
 
@@ -36,8 +38,9 @@ type Store interface {
 	// Invoices は条件に合う請求書を、IssuedAt の新しい順（同じなら ID の逆順）に返す。
 	Invoices(ctx context.Context, f InvoiceFilter) ([]Invoice, error)
 
-	// 使用量の記録と報告（従量課金）
+	// 使用量の記録と報告（従量課金）と、前払いのクレジット
 	MeterStore
+	CreditStore
 
 	// EndingBy は EndsAt が t 以前で、まだ終えていない契約を返す。
 	EndingBy(ctx context.Context, t time.Time) ([]Subscription, error)

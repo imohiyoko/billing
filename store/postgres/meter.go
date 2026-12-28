@@ -23,9 +23,14 @@ func (s *Store) MeterSubscriptions(ctx context.Context, f billing.MeterSubscript
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (billing.Subscription, error) { return scanSub(row) })
 }
 
-func (s *Store) AddMeterEvents(ctx context.Context, evs []billing.MeterEvent) ([]bool, error) {
-	added := make([]bool, len(evs))
+func (s *Store) AddMeterEvents(ctx context.Context, evs []billing.MeterEvent) ([]billing.MeterEventResult, error) {
+	out := make([]billing.MeterEventResult, len(evs))
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// 先にクレジットをロックする。同じ残高を 2 つの使用量に充てない
+		lots, err := lockCredits(ctx, tx, evs)
+		if err != nil {
+			return err
+		}
 		var b pgx.Batch
 		now := s.now()
 		for i, e := range evs {
@@ -34,21 +39,25 @@ func (s *Store) AddMeterEvents(ctx context.Context, evs []billing.MeterEvent) ([
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
 				e.OrgID, e.EventID, e.SubscriptionID, e.Meter, e.Operation, e.Quantity, e.Units, e.OccurredAt, now,
 			).Exec(func(tag pgconn.CommandTag) error {
-				added[i] = tag.RowsAffected() == 1
+				out[i].Added = tag.RowsAffected() == 1
 				return nil
 			})
 		}
-		return tx.SendBatch(ctx, &b).Close()
+		if err := tx.SendBatch(ctx, &b).Close(); err != nil {
+			return err
+		}
+		return useCredits(ctx, tx, lots, evs, out)
 	})
-	return added, err
+	return out, err
 }
 
 func (s *Store) BuildMeterReports(ctx context.Context, before time.Time) error {
 	// 選んだ行はロックし、ほかで処理中の行は飛ばすので、何台で動かしても 1 件の使用量は 1 つの報告にだけ入る
 	_, err := s.Pool.Exec(ctx, `
 		with picked as materialized (
-			select org_id, event_id, subscription_id, meter, units, occurred_at, date_trunc('minute', occurred_at) as minute
-			from billing_meter_events where report_id is null and occurred_at < $1
+			select org_id, event_id, subscription_id, meter, units - credit_units as units, occurred_at,
+				date_trunc('minute', occurred_at) as minute
+			from billing_meter_events where report_id is null and subscription_id <> '' and units > credit_units and occurred_at < $1
 			for update skip locked
 		), groups as materialized (
 			select gen_random_uuid()::text as id, subscription_id, meter, minute, sum(units)::bigint as units, max(occurred_at) as occurred_at
@@ -101,8 +110,9 @@ func (s *Store) SettleMeterReport(ctx context.Context, id string, state billing.
 func (s *Store) MeterTotals(ctx context.Context, f billing.MeterTotalFilter) ([]billing.MeterTotal, error) {
 	rows, err := s.Pool.Query(ctx, `
 		select e.meter, e.operation, sum(e.quantity)::bigint, sum(e.units)::bigint,
-			coalesce(sum(e.units) filter (where r.state = 'sent'), 0)::bigint,
-			coalesce(sum(e.units) filter (where r.state = 'dead'), 0)::bigint
+			sum(e.credit_units)::bigint, coalesce(sum(e.units - e.credit_units) filter (where e.subscription_id = ''), 0)::bigint,
+			coalesce(sum(e.units - e.credit_units) filter (where r.state = 'sent'), 0)::bigint,
+			coalesce(sum(e.units - e.credit_units) filter (where r.state = 'dead'), 0)::bigint
 		from billing_meter_events e left join billing_meter_reports r on r.id = e.report_id
 		where e.org_id = $1 and e.occurred_at >= $2 and e.occurred_at < $3
 		group by e.meter, e.operation order by e.meter collate "C", e.operation collate "C"`, f.OrgID, f.From, f.To)
@@ -111,6 +121,6 @@ func (s *Store) MeterTotals(ctx context.Context, f billing.MeterTotalFilter) ([]
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (billing.MeterTotal, error) {
 		var t billing.MeterTotal
-		return t, row.Scan(&t.Meter, &t.Operation, &t.Quantity, &t.Units, &t.SentUnits, &t.DeadUnits)
+		return t, row.Scan(&t.Meter, &t.Operation, &t.Quantity, &t.Units, &t.CreditUnits, &t.UncoveredUnits, &t.SentUnits, &t.DeadUnits)
 	})
 }
