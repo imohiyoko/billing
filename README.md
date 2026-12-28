@@ -156,19 +156,25 @@ billing の顧客は、負担する相手（`payer_org_id`）1 つに対応す�
 - 返金は、支払いの返金だけで済ませず、請求書のクレジットノートを発行する。支払いだけを返金したものは、ここの記録に載らない。
 - Webhook のエンドポイントに `invoice.finalized`・`invoice.paid`・`invoice.voided`・`invoice.marked_uncollectible`・`invoice.updated`・
   `credit_note.created`・`credit_note.voided` を足す。制限付きキーには Invoices と Credit notes の読み取りを足す（無いと、
-  請求書の突き合わせだけが失敗する）。
+  請求書の突き合わせが失敗する）。クレジットノートには契約が載っていないので、元の請求書が記録に無いとき（この版より前の請求書など）は
+  `STRIPE_SECRET_KEY` で読んで見分ける（無いと、その Webhook を失敗で返す）。
 
 #### PAY.JP（billing が発行する）
 
-- `BILLING_ISSUER_NAME` を設定すると発行を始める。無ければ記録も発行もしない。
+- `BILLING_ISSUER_NAME` を設定すると発行を始める。無ければ新しくは発行しない（発行済みの請求書の返金には書類を出す）。
+- 同じ PAY.JP のアカウントに billing と関係ない定期課金があるなら、`PAYJP_SECRET_KEY` も設定する。契約のメタデータを読んで見分け、
+  その支払いは無視する（消された契約は見分けられないので、記録せずに警告のログを出す。キーが無いと見分けられず、Webhook を失敗で返す）。
 - `BILLING_ISSUER_SINCE` の日より前の支払いには発行しない。登録番号と税率が有効になった日にする。その日からの支払いのうち
   取り込めていないものは、突き合わせ（`PAYJP_SECRET_KEY` が要る）で 181 日前まで発行する。
 - 登録番号と税率を設定すると適格請求書・適格返還請求書になる。税額は 1 つの書類につき 1 回だけ端数処理する。
 - 番号・発行者・税率は発行したときの値で固定し、設定を変えても発行済みの書類は変わらない。税率を変えるときは、変わる前の
   支払いが取り込まれてから、`BILLING_ISSUER_SINCE` も変わる日に進める（前の支払いに新しい税率を書かないため）。
-- 取引の内容には、支払いのときのプランの名前を書き、初めて書類にしたときの名前で固定する。価格とプランの対応に `"plans": [{"plan": "pln_pro", "name": "Pro プラン"}]` を足す
-  （無ければプランの ID）。支払いのときのプランが分からないとき（契約を後から取り込んだときなど）は `409 description_required` を
-  返すので、`description` で内容を渡す。
+- 取引の内容には、支払いのときのプランの名前を書く。価格とプランの対応に `"plans": [{"plan": "pln_pro", "name": "Pro プラン"}]` を足す
+  （無ければプランの ID）。支払いのときのプランを言い切れないとき（契約を後から取り込んだときや、
+  支払いと同じ頃の契約のイベントが届いていないとき、変更のイベントを取りこぼしたかもしれないときなど）は `409 description_required` を
+  返すので、`description` で内容を渡す。渡した内容は記録し、次からもそれを書く（訂正するときも同じ）。
+  Org に属する呼び出し元は渡せない。プランの名前の設定を変えると、
+  内容を渡していない発行済みの書類の表示も変わるので、名前を変えるときは新しいプランの ID にする。
 - billing は名前を持たないので、宛名は書類を出すときに呼ぶ側が渡す。渡した宛名は記録しない。発行者には書類の写しを保存する
   義務があるので、相手に渡した書類は呼ぶ側で保存する。
 - 定期課金でない支払いは扱わない。日本円だけを扱う。
@@ -218,7 +224,7 @@ billing には持たない。
 | `BILLING_INTROSPECTION_CLIENT_ID`、`BILLING_INTROSPECTION_CLIENT_SECRET` | イントロスペクションに使う連携先の認証情報 |
 | `BILLING_INTROSPECTION_AUDIENCE` | billing のリソースの URI。トークンの `aud` にこれが要る |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
-| `PAYJP_SECRET_KEY` | 突き合わせで定期課金の一覧を読むときの PAY.JP の API キー（無ければ突き合わせない） |
+| `PAYJP_SECRET_KEY` | 突き合わせと、支払いの定期課金を調べるときの PAY.JP の API キー（無ければ突き合わせない） |
 | `BILLING_RECONCILE_INTERVAL` | 突き合わせの間隔（既定 `1h`、`0` で止める） |
 | `BILLING_SINK` | `iam`、`webhook`、`none` |
 | `IAM_BASE_URL`、`IAM_API_KEY` | `BILLING_SINK=iam` のとき |
@@ -293,7 +299,7 @@ POST /v1/invoices/{id}/document
   書類は `issued`・`void`。
 - Stripe の税率は ID（`rate_id`）だけが分かり、`rate_percent` は付かない。
 - `recipient` は billing が発行した書類だけに要る。敬称も含めてそのまま宛名になる。
-- `description` は、取引の内容が分からない書類だけに使う。
+- `description`（省ける）は取引の内容。billing が発行した書類だけに使い、Org に属する呼び出し元は `403` になる。
 
 ### 使用量の API
 

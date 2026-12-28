@@ -68,7 +68,7 @@ type InvoiceSnapshot struct {
 	OriginalID     string // InvoiceCredit のとき、元の請求書の決済サービスでの ID
 	SubscriptionID string // 決済サービスの契約 ID。契約と関係なければ空
 	CustomerID     string
-	Metadata       map[string]string // 契約のメタデータ（分かるとき）。org_id と payer_org_id を読む
+	Metadata       map[string]string // 契約のメタデータ。org_id と payer_org_id を読む。読めない決済サービスでは nil
 	Number         string
 	Status         InvoiceStatus
 	Currency       string // 小文字の ISO 4217
@@ -109,7 +109,7 @@ type Invoice struct {
 	SelfIssued         bool
 	IssuerName         string
 	RegistrationNumber string // 適格請求書発行事業者の登録番号（T と 13 桁）。無ければ適格請求書にはならない
-	Description        string // 取引の内容（プランの名前）。初めて書類にするときに決める
+	Description        string // 呼ぶ側が決めた取引の内容。空ならプランの名前を書く
 	TaxRounding        Rounding
 	Refunded           int64 // 返金の書類を作り終えた合計
 }
@@ -159,48 +159,64 @@ type InvoiceLinker interface {
 	InvoiceURL(ctx context.Context, kind InvoiceKind, providerID string) (string, error)
 }
 
-// ErrUnknownSubscription は請求書の契約が billing の記録に無い。契約のイベントが先に要るので、決済サービスに再送させる。
-var ErrUnknownSubscription = errors.New("billing: invoice is for an unknown subscription")
+// InvoiceOwnerReader は、請求書や支払いそのものに載っていない契約を読める決済サービス。
+type InvoiceOwnerReader interface {
+	// InvoiceOwner は snap の契約 ID とメタデータを読む。返金の書類では、元の請求書の契約を読む。
+	// 契約と関係なければ ID は空。読めたときのメタデータは、空でも nil にしない。契約が消えていれば ErrNotFound。
+	InvoiceOwner(ctx context.Context, snap InvoiceSnapshot) (subscriptionID string, metadata map[string]string, err error)
+}
 
-// ErrUnknownOriginal は返金の書類の元の請求書が billing の記録に無い。
-var ErrUnknownOriginal = errors.New("billing: credit note is for an unknown invoice")
+// ErrUnknownOwner は、請求書が billing の契約のものか分からない（契約や元の請求書が記録に無く、メタデータも読めていない）。
+var ErrUnknownOwner = errors.New("billing: cannot tell whose invoice this is")
+
+// ApplyInvoiceFrom は ApplyInvoice と同じ。請求書だけで相手が分からなければ、決済サービス p に契約を聞いて決める。
+func (s *Service) ApplyInvoiceFrom(ctx context.Context, p any, snap InvoiceSnapshot) (changed bool, err error) {
+	changed, err = s.ApplyInvoice(ctx, snap)
+	r, ok := p.(InvoiceOwnerReader)
+	if !ok || !errors.Is(err, ErrUnknownOwner) {
+		return changed, err
+	}
+	id, meta, readErr := r.InvoiceOwner(ctx, snap)
+	if errors.Is(readErr, ErrNotFound) {
+		// 消された契約。再送や突き合わせを続けても分かるようにはならない。取りこぼした billing の契約かもしれないので、人に知らせる
+		s.log().Warn("billing: not recording an invoice whose subscription no longer exists; check whether it is yours",
+			"provider", snap.Provider, "invoice", snap.ProviderID, "subscription", snap.SubscriptionID)
+		return false, nil
+	}
+	if readErr != nil {
+		return false, errors.Join(err, readErr)
+	}
+	snap.SubscriptionID, snap.Metadata = id, meta
+	return s.ApplyInvoice(ctx, snap)
+}
 
 // ApplyInvoice はスナップショットを請求書の記録に反映し、記録が変わったかを返す。
 //
 // 契約にも billing の顧客にも結び付かない請求書（決済サービスで別に作ったもの）は記録しない。
 // 決済サービスが請求書を出さない支払いは、Issuer が無ければ記録しない（後から設定すれば、突き合わせで発行される）。
-//
-// 元の請求書がまだ記録に無い返金の書類は、ErrUnknownOriginal を返して再送させる。
 func (s *Service) ApplyInvoice(ctx context.Context, snap InvoiceSnapshot) (changed bool, err error) {
-	return s.applyInvoice(ctx, snap, false)
-}
-
-// applyInvoice の listed は、一覧から読んだこと。請求書を先に読み終えているので、元の請求書が無い返金の書類は、
-// 一覧より古い請求書のもの（顧客から相手を決める）か、billing と関係ないもの（記録しない）として扱う。
-func (s *Service) applyInvoice(ctx context.Context, snap InvoiceSnapshot, listed bool) (changed bool, err error) {
-	if snap.Unissued {
-		if s.Issuer == nil {
-			return false, nil
-		}
-		if snap.IssuedAt.Before(s.Issuer.Since) {
-			// 発行済みなら、後から Since を変えても返金の書類は出す
-			if _, ok, err := s.Store.Invoice(ctx, InvoiceID(snap.Provider, snap.ProviderID)); err != nil || !ok {
-				return false, err
-			}
-		}
-	}
-	orgID, payerID, err := s.invoiceOwner(ctx, snap, listed)
+	id := InvoiceID(snap.Provider, snap.ProviderID)
+	rec, found, err := s.Store.Invoice(ctx, id)
 	if err != nil {
 		return false, err
 	}
+	if snap.Unissued && !found && (s.Issuer == nil || snap.IssuedAt.Before(s.Issuer.Since)) {
+		return false, nil // 新しくは発行しない。発行済みなら、後から設定を変えても返金の書類は出す
+	}
+	orgID, payerID := rec.OrgID, rec.PayerOrgID
+	if !found { // 記録した後で契約が読めなくなっても、相手は変わらない
+		if orgID, payerID, err = s.invoiceOwner(ctx, snap); err != nil {
+			return false, err
+		}
+	}
 	if payerID == "" {
-		if snap.SubscriptionID != "" {
-			return false, fmt.Errorf("%w: %s", ErrUnknownSubscription, SubscriptionID(snap.Provider, snap.SubscriptionID))
+		// メタデータが読めて org_id が無ければ、billing の契約ではない。読めていないなら、まだ言い切れない
+		if (snap.SubscriptionID != "" || snap.OriginalID != "") && snap.Metadata == nil {
+			return false, fmt.Errorf("%w: %s", ErrUnknownOwner, InvoiceID(snap.Provider, snap.ProviderID))
 		}
 		s.log().Info("billing: ignoring an invoice that belongs to no billing customer", "provider", snap.Provider, "invoice", snap.ProviderID)
 		return false, nil
 	}
-	id := InvoiceID(snap.Provider, snap.ProviderID)
 	err = s.Store.UpdateInvoice(ctx, id, func(cur Invoice, found bool) ([]Invoice, error) {
 		changed = false
 		if found && !cur.SelfIssued {
@@ -212,6 +228,9 @@ func (s *Service) applyInvoice(ctx context.Context, snap InvoiceSnapshot, listed
 		next := cur
 		if !found || !cur.SelfIssued { // 発行した書類は書き換えない
 			next = newInvoice(snap, id, orgID, payerID)
+			if next.SubscriptionID == "" {
+				next.SubscriptionID = cur.SubscriptionID // 元の請求書から読んだ契約は、書類には載っていない
+			}
 			if snap.Unissued {
 				if err := s.Issuer.issue(&next); err != nil {
 					return nil, err
@@ -233,7 +252,7 @@ func (s *Service) applyInvoice(ctx context.Context, snap InvoiceSnapshot, listed
 }
 
 // invoiceOwner は請求書の相手を、契約の記録、契約のメタデータ、元の請求書、決済サービスの顧客の順に探す。無ければ空。
-func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot, listed bool) (orgID, payerID string, err error) {
+func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot) (orgID, payerID string, err error) {
 	if snap.SubscriptionID != "" {
 		sub, ok, err := s.Store.Subscription(ctx, SubscriptionID(snap.Provider, snap.SubscriptionID))
 		if err != nil {
@@ -254,8 +273,8 @@ func (s *Service) invoiceOwner(ctx context.Context, snap InvoiceSnapshot, listed
 		if err != nil || ok {
 			return inv.OrgID, inv.PayerOrgID, err
 		}
-		if !listed {
-			return "", "", fmt.Errorf("%w: %s", ErrUnknownOriginal, InvoiceID(snap.Provider, snap.OriginalID))
+		if snap.Metadata == nil {
+			return "", "", nil // 顧客が同じでも、元の請求書は billing と関係ないかもしれない
 		}
 	}
 	if snap.CustomerID != "" {
@@ -333,11 +352,35 @@ func (s *Service) planName(planID string) string {
 	return planID
 }
 
+// ownerCache は、1 回の突き合わせの間、同じ契約を何度も聞かないようにする。
+type ownerCache struct {
+	r    InvoiceOwnerReader
+	seen map[string]owner
+}
+
+type owner struct {
+	id   string
+	meta map[string]string
+	err  error
+}
+
+func (c *ownerCache) InvoiceOwner(ctx context.Context, snap InvoiceSnapshot) (string, map[string]string, error) {
+	key := snap.SubscriptionID + " " + snap.OriginalID
+	o, ok := c.seen[key]
+	if !ok {
+		o.id, o.meta, o.err = c.r.InvoiceOwner(ctx, snap)
+		c.seen[key] = o
+	}
+	return o.id, o.meta, o.err
+}
+
 // ReconcileInvoices は決済サービス p の請求書の一覧で、取りこぼした請求書と返金を記録に足す。
+// Issuer が無くても、発行済みの請求書の返金には書類が要るので読む。
 func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (ReconcileReport, error) {
 	var rep ReconcileReport
-	if pr, ok := p.(Provider); ok && !pr.Capabilities().Invoices && s.Issuer == nil {
-		return rep, nil // 発行しない設定なので、読んでも記録するものがない
+	var owners any
+	if r, ok := p.(InvoiceOwnerReader); ok {
+		owners = &ownerCache{r: r, seen: map[string]owner{}}
 	}
 	start := s.now()
 	err := p.ListInvoices(ctx, start, func(snap InvoiceSnapshot, err error) {
@@ -348,8 +391,8 @@ func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (Recon
 		snap.Provider, snap.OccurredAt = p.Name(), start
 		id := InvoiceID(snap.Provider, snap.ProviderID)
 		rep.Checked++
-		changed, err := s.applyInvoice(ctx, snap, true)
-		if err == nil && snap.Unissued && snap.Refunded > 0 && s.Issuer != nil {
+		changed, err := s.ApplyInvoiceFrom(ctx, owners, snap)
+		if err == nil && snap.Unissued && snap.Refunded > 0 {
 			var more bool
 			more, err = s.catchUpRefunds(ctx, p, snap)
 			changed = changed || more
@@ -378,7 +421,7 @@ func (s *Service) catchUpRefunds(ctx context.Context, p InvoiceLister, snap Invo
 			return false, err
 		}
 		for _, r := range history {
-			c, err := s.applyInvoice(ctx, r, true)
+			c, err := s.ApplyInvoice(ctx, r) // 請求書は記録にあるので、相手は分かっている
 			if err != nil {
 				return changed, err
 			}

@@ -76,6 +76,18 @@ func (a *api) invoices(w http.ResponseWriter, r *http.Request, c Caller) {
 			}
 		}
 	}
+	if f.After != "" {
+		// ほかの Org の請求書の ID を渡して、あるかどうかを確かめられないようにする
+		cur, ok, err := a.svc.Store.Invoice(r.Context(), f.After)
+		if err != nil {
+			a.internal(w, err)
+			return
+		}
+		if !ok || f.PayerOrgID != "" && cur.PayerOrgID != f.PayerOrgID {
+			writeError(w, http.StatusBadRequest, "invalid_request", "after is not an invoice in this list")
+			return
+		}
+	}
 	limit := f.Limit
 	f.Limit++ // 次のページがあるかを見る
 	invs, err := a.svc.Store.Invoices(r.Context(), f)
@@ -127,6 +139,11 @@ func (a *api) invoiceDocument(w http.ResponseWriter, r *http.Request, c Caller) 
 	}
 	inv, ok := a.readInvoice(w, r, c)
 	if !ok {
+		return
+	}
+	if in.Description != "" && !c.All && c.OrgID != "" {
+		// 内容は発行者の書類に残るので、買い手の側の呼び出し元には決めさせない
+		writeError(w, http.StatusForbidden, "forbidden", "a caller that belongs to an org cannot set the description")
 		return
 	}
 	a.logger.Info("billing: invoice document", "caller", c.ID, "invoice", inv.ID)

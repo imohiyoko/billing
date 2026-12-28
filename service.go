@@ -137,6 +137,7 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 			if !found {
 				sub = Subscription{ID: subID, Provider: snap.Provider, ProviderID: snap.SubscriptionID}
 			}
+			confirmed := sub.LastEventAt
 			sub.CustomerID = snap.CustomerID
 			sub.LastEventAt = snap.OccurredAt
 			if sub.OrgID == "" {
@@ -151,7 +152,11 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 				return sub, nil, err
 			}
 			if n := len(next.Plans); next.PlanID != "" && (n == 0 || next.Plans[n-1].PlanID != next.PlanID) {
-				next.Plans = append(slices.Clone(next.Plans), PlanPeriod{PlanID: next.PlanID, Since: snap.OccurredAt.UTC()})
+				p := PlanPeriod{PlanID: next.PlanID, Since: snap.OccurredAt.UTC()}
+				if n > 0 {
+					p.After = confirmed.UTC()
+				}
+				next.Plans = append(slices.Clone(next.Plans), p)
 			}
 			next.Refs, next.CustomerRefs = refsFrom(snap)
 			if s.CRM != nil {

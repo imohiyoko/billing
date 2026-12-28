@@ -32,7 +32,7 @@ type Provider struct {
 	// WebhookToken は管理画面に出る Webhook のトークン（whook_...）。PAY.JP は署名をしないので、このトークンを比べる。
 	WebhookToken string
 
-	// SecretKey は API の秘密鍵（sk_...）。突き合わせで定期課金の一覧を読むときだけ使う。
+	// SecretKey は API の秘密鍵（sk_...）。突き合わせと、支払いの定期課金を調べるときだけ使う。
 	SecretKey string
 	APIBase   string // 空なら DefaultAPIBase
 	Client    *http.Client
