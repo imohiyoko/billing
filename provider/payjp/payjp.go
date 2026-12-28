@@ -7,7 +7,6 @@
 package payjp
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -65,9 +64,8 @@ type subscription struct {
 
 // ParseWebhook は billing.Provider を満たす。
 func (p *Provider) ParseWebhook(h http.Header, body []byte) ([]billing.Snapshot, error) {
-	got := h.Get("X-Payjp-Webhook-Token")
-	if p.WebhookToken == "" || subtle.ConstantTimeCompare([]byte(got), []byte(p.WebhookToken)) != 1 {
-		return nil, fmt.Errorf("%w: X-Payjp-Webhook-Token mismatch", billing.ErrUnauthenticated)
+	if err := p.verify(h); err != nil {
+		return nil, err
 	}
 	var ev event
 	if err := json.Unmarshal(body, &ev); err != nil {

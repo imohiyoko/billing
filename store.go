@@ -28,6 +28,14 @@ type Store interface {
 	// HasPending は契約 subID の送り先 dest（空は利用権の反映先）への操作で、送り終えていないものがあるかを返す。
 	HasPending(ctx context.Context, subID, dest string) (bool, error)
 
+	// UpdateInvoice は 1 つのトランザクションで請求書 id を読み、fn が返した書類（id のものと、その返金の書類）を書く。
+	// 同じ id の更新は 1 本ずつにする。SelfIssued で Number が空の書類には、InvoiceNumber で種類ごとの続きの番号を振る。
+	UpdateInvoice(ctx context.Context, id string, fn func(inv Invoice, found bool) ([]Invoice, error)) error
+	// Invoice は請求書を 1 件返す。
+	Invoice(ctx context.Context, id string) (Invoice, bool, error)
+	// Invoices は条件に合う請求書を、IssuedAt の新しい順（同じなら ID の逆順）に返す。
+	Invoices(ctx context.Context, f InvoiceFilter) ([]Invoice, error)
+
 	// EndingBy は EndsAt が t 以前で、まだ終えていない契約を返す。
 	EndingBy(ctx context.Context, t time.Time) ([]Subscription, error)
 

@@ -29,12 +29,15 @@ type Store struct {
 	queue []*entry
 	dead  []*entry
 	seq   int64
+
+	invoices map[string]billing.Invoice
+	numbers  map[billing.InvoiceKind]int64
 }
 
 // New は空の Store を返す。
 func New() *Store {
 	return &Store{seen: map[string]bool{}, subs: map[string]billing.Subscription{}, custs: map[string]bool{},
-		refs: map[billing.ExternalRef]billing.Owner{}}
+		refs: map[billing.ExternalRef]billing.Owner{}, invoices: map[string]billing.Invoice{}, numbers: map[billing.InvoiceKind]int64{}}
 }
 
 func (s *Store) now() time.Time {

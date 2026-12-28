@@ -56,3 +56,19 @@ create table if not exists billing_outbox (
     created_at      timestamptz not null
 );
 create index if not exists billing_outbox_pending on billing_outbox (seq) where not dead;
+
+-- 請求書と返金の書類。body は billing.Invoice の JSON。並べ替えの照合順はサーバーの設定に左右されないようにする
+create table if not exists billing_invoices (
+    id           text collate "C" primary key, -- <決済サービス>:<請求書や支払いの ID>
+    payer_org_id text not null,
+    issued_at    timestamptz not null,
+    body         jsonb not null
+);
+create index if not exists billing_invoices_payer on billing_invoices (payer_org_id, issued_at desc, id desc);
+create index if not exists billing_invoices_issued_at on billing_invoices (issued_at desc, id desc);
+
+-- billing が発行する書類の番号（種類ごとの最後の番号）
+create table if not exists billing_invoice_numbers (
+    kind text primary key,
+    last bigint not null
+);

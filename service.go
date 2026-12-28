@@ -88,8 +88,10 @@ type Service struct {
 	Catalog Catalog
 	Sink    Sink
 	CRM     CRM // nil なら営業側には送らない
-	Logger  *slog.Logger
-	Now     func() time.Time
+	// Issuer は、決済サービスが請求書を出さない支払いの請求書を billing が発行するときの発行者。nil なら発行しない
+	Issuer *Issuer
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 func (s *Service) now() time.Time {

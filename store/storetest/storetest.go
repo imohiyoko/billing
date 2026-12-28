@@ -22,6 +22,7 @@ func Run(t *testing.T, newStore func(t *testing.T, clock *Clock) billing.Store) 
 	t.Run("Outbox", func(t *testing.T) { testOutbox(t, newStore) })
 	t.Run("EndingBy", func(t *testing.T) { testEndingBy(t, newStore) })
 	t.Run("ListAndPending", func(t *testing.T) { testList(t, newStore) })
+	t.Run("Invoices", func(t *testing.T) { testInvoices(t, newStore) })
 }
 
 func testList(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) {

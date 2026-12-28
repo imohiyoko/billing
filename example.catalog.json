@@ -3,5 +3,8 @@
     { "provider": "stripe", "price": "price_REPLACE_ME", "plan": "pln_REPLACE_ME" },
     { "provider": "stripe", "price": "price_SERVICE_ACCOUNTS_REPLACE_ME", "plan": "pln_REPLACE_ME", "role": "machine_seats" },
     { "provider": "payjp", "price": "pln_REPLACE_ME", "plan": "pln_REPLACE_ME" }
+  ],
+  "plans": [
+    { "plan": "pln_REPLACE_ME", "name": "REPLACE_ME" }
   ]
 }

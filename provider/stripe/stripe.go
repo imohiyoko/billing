@@ -31,6 +31,13 @@ type Provider struct {
 	SecretKey string
 	APIBase   string // 空なら DefaultAPIBase
 	Client    *http.Client
+
+	// 決済画面での税の扱い。AutomaticTax は Stripe Tax に計算を任せ、TaxRates は Stripe に作った税率（txr_...）を契約に付ける。
+	// どちらか一方だけを使う。どちらも無ければ税は計算されない。
+	AutomaticTax bool
+	TaxRates     []string
+	// CollectTaxID は決済画面で会社名と税の番号を入れてもらう（請求書に載る）。
+	CollectTaxID bool
 }
 
 func (p *Provider) Name() string { return Name }

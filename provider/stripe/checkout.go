@@ -109,6 +109,24 @@ func (p *Provider) CreateCheckout(ctx context.Context, req billing.ProviderCheck
 	if req.CustomerID != "" {
 		f.Set("customer", req.CustomerID)
 	}
+	if p.AutomaticTax {
+		f.Set("automatic_tax[enabled]", "true")
+	}
+	for i, id := range p.TaxRates {
+		f.Set("subscription_data[default_tax_rates]["+strconv.Itoa(i)+"]", id)
+	}
+	if p.CollectTaxID {
+		f.Set("tax_id_collection[enabled]", "true")
+	}
+	if req.CustomerID != "" {
+		// すでにいる顧客では、決済画面で入れた住所と会社名を顧客に書き戻す。住所は税の計算に、会社名は請求書の宛名に使われる
+		if p.AutomaticTax || p.CollectTaxID {
+			f.Set("customer_update[address]", "auto")
+		}
+		if p.CollectTaxID {
+			f.Set("customer_update[name]", "auto")
+		}
+	}
 	keys := make([]string, 0, len(req.Metadata))
 	for k := range req.Metadata {
 		keys = append(keys, k)
