@@ -27,10 +27,11 @@ go test -race ./...
 gofmt -l .   # 何も出なければよい
 ```
 
-PostgreSQL のストアの契約テストは、接続先を渡したときだけ動きます（無ければ飛ばします）。
+PostgreSQL のストアの契約テストは、接続先を渡したときだけ動きます（無ければ飛ばします）。ストアを変えたら、設定してからテストを動かしてください。
 
 ```sh
 export BILLING_TEST_POSTGRES='postgres://billing:billing@127.0.0.1:5432/billing?sslmode=disable'
+go test -race ./...
 ```
 
 ## このリポジトリの決まり
