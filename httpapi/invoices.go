@@ -109,6 +109,9 @@ func (a *api) invoices(w http.ResponseWriter, r *http.Request, c Caller) {
 
 // readInvoice はパスの請求書を読む。ほかの Org のものは、あるかどうかも教えない。
 func (a *api) readInvoice(w http.ResponseWriter, r *http.Request, c Caller) (billing.Invoice, bool) {
+	if !forOrg(w, c) {
+		return billing.Invoice{}, false
+	}
 	id := r.PathValue("id")
 	inv, ok, err := a.svc.Store.Invoice(r.Context(), id)
 	if err != nil {
