@@ -67,6 +67,9 @@ func (a *api) recordUsage(w http.ResponseWriter, r *http.Request, c Caller) {
 
 // orgOf は読む相手の Org を返す。Org に属する呼び出し元は、省くと自分の Org になる。
 func orgOf(w http.ResponseWriter, r *http.Request, c Caller) (string, bool) {
+	if !forOrg(w, c) {
+		return "", false
+	}
 	orgID := r.URL.Query().Get("org_id")
 	if orgID == "" && !c.All {
 		orgID = c.OrgID

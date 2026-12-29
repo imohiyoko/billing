@@ -243,9 +243,15 @@ func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, C
 }
 
 // forOrg は呼び出し元が Org の契約を扱えるかを確かめる。Org に属する呼び出し元は自分の Org だけを扱える。
+// Org に属さないサービスアカウントは、ほかのサービスとしてすべての Org を扱える。人のトークンに org_id が無いときは、
+// どの Org の人か分からないので断る。
 func forOrg(w http.ResponseWriter, c Caller, orgIDs ...string) bool {
-	if c.All || c.OrgID == "" {
+	if c.All || (c.OrgID == "" && c.Type != audit.ActorUser) {
 		return true
+	}
+	if c.OrgID == "" {
+		writeError(w, http.StatusForbidden, "org_required", "a user token needs an org_id")
+		return false
 	}
 	for _, id := range orgIDs {
 		if id != "" && id != c.OrgID {

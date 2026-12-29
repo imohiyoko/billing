@@ -20,7 +20,7 @@ func TestInvoiceAPI(t *testing.T) {
 	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: &rec{},
 		Issuer: &billing.Issuer{Name: "売り手", RegistrationNumber: "T1234567890123", TaxRateBps: 1000, Rounding: billing.RoundFloor, Since: time.Unix(1798329600, 0)}}
 	all := []string{httpapi.ScopeInvoices}
-	auth := fakeAuth{"org1": {ID: "sa1", OrgID: "org_1", Scopes: all}, "crm": {ID: "crm", Scopes: all},
+	auth := fakeAuth{"person": {ID: "usr_1", Type: "user", Scopes: all}, "org1": {ID: "sa1", OrgID: "org_1", Scopes: all}, "crm": {ID: "crm", Scopes: all},
 		"checkout": {ID: "c", Scopes: []string{httpapi.ScopeCheckout}}}
 	h := httpapi.Handler(svc, []billing.Provider{&payjp.Provider{WebhookToken: "whook"}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
 	call := func(method, path, token, body string) (int, string) {
@@ -100,6 +100,9 @@ func TestInvoiceAPI(t *testing.T) {
 		{"GET", "/v1/invoices?after=payjp:ch_2", "org1", "", http.StatusBadRequest}, // ほかの Org のものと、無いものを区別させない
 		{"GET", "/v1/invoices?after=payjp:none", "org1", "", http.StatusBadRequest},
 		{"GET", "/v1/invoices/payjp:ch_1", "org1", "", http.StatusOK},
+		{"GET", "/v1/invoices/payjp:ch_1", "person", "", http.StatusForbidden}, // org_id の無い人のトークン
+		{"POST", "/v1/invoices/payjp:ch_1/document", "person", doc, http.StatusForbidden},
+		{"GET", "/v1/invoices", "person", "", http.StatusForbidden},
 		{"GET", "/v1/invoices/payjp:ch_2", "org1", "", http.StatusNotFound},
 		{"POST", "/v1/invoices/payjp:ch_2/document", "org1", doc, http.StatusNotFound},
 		{"POST", "/v1/invoices/payjp:ch_1/document", "org1", `{}`, http.StatusBadRequest},

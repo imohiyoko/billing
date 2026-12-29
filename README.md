@@ -310,7 +310,7 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 - 固定の鍵（`BILLING_API_KEY`）: すべての API とすべての Org を扱える。iam などの認可サーバーが無い構成向け。
 - トークン（`BILLING_INTROSPECTION_URL`）: 認可サーバーのイントロスペクションで確かめる。`aud` に
   `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`POST /v1/credits/checkout` は `billing:checkout`、`/v1/portal` は
-  `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` と `GET /v1/credits` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。送信者制約（DPoP・mTLS）の付いた
+  `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` と `GET /v1/credits` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。`org_id` の無い人のトークンは `403 org_required` で断る（サービスアカウントなら、すべての Org を扱える）。送信者制約（DPoP・mTLS）の付いた
   トークンは受けない。
   iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`・`billing:invoices`・`billing:usage`・`billing:usage.read`）、呼び出す側のサービスアカウントに
   `resource` を付けてトークンを出させる。イントロスペクションには billing 用の機密の連携先を使い、リソースの

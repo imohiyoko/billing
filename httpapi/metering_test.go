@@ -28,6 +28,7 @@ func TestUsageAPI(t *testing.T) {
 	}
 	auth := fakeAuth{
 		"svc":  {ID: "sa", Scopes: []string{httpapi.ScopeUsage}},
+		"user": {ID: "usr_1", Type: "user", Scopes: []string{httpapi.ScopeUsageRead}},
 		"org1": {ID: "u1", OrgID: "org_1", Scopes: []string{httpapi.ScopeUsageRead}},
 		"org2": {ID: "u2", OrgID: "org_2", Scopes: []string{httpapi.ScopeUsageRead, httpapi.ScopeUsage}},
 	}
@@ -60,6 +61,12 @@ func TestUsageAPI(t *testing.T) {
 		t.Fatal(got)
 	}
 	call("GET", "/v1/usage?org_id=org_1&"+q, "org2", "", http.StatusForbidden)
+	// org_id の無い人のトークンは、相手の指定に関わらず断る。
+	for _, path := range []string{"/v1/usage?" + q, "/v1/usage?org_id=org_1&" + q, "/v1/credits"} {
+		if got := call("GET", path, "user", "", http.StatusForbidden); !strings.Contains(got, "org_required") {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
 	call("GET", "/v1/usage?"+q, "svc", "", http.StatusForbidden)
 	call("GET", "/v1/usage?org_id=org_1", "org1", "", http.StatusBadRequest)
 }
