@@ -127,6 +127,7 @@ func TestTokenAuth(t *testing.T) {
 	auth := fakeAuth{
 		"crm":    {ID: "sa_crm", Scopes: []string{httpapi.ScopeCheckout, httpapi.ScopePortal}},
 		"portal": {ID: "sa_portal", Scopes: []string{httpapi.ScopePortal}},
+		"person": {ID: "usr_1", Type: "user", Scopes: []string{httpapi.ScopeCheckout}},
 		"org1":   {ID: "sa_org1", OrgID: "org_1", Scopes: []string{httpapi.ScopeCheckout}},
 	}
 	h := httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}})
@@ -148,6 +149,7 @@ func TestTokenAuth(t *testing.T) {
 		{"key", "org_9", "", http.StatusOK},           // 固定の鍵はどの Org も
 		{"crm", "org_9", "", http.StatusOK},           // Org に属さないサービスアカウントはどの Org も
 		{"portal", "org_1", "", http.StatusForbidden}, // スコープが足りない
+		{"person", "org_1", "", http.StatusForbidden}, // org_id の無い人のトークン
 		{"org1", "org_1", "", http.StatusOK},
 		{"org1", "org_2", "", http.StatusForbidden},      // 別の Org
 		{"org1", "org_1", "org_2", http.StatusForbidden}, // 負担する相手も自分の Org だけ
