@@ -3,6 +3,7 @@ package stripe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -56,4 +57,26 @@ func (p *Provider) ListSubscriptions(ctx context.Context, fn func(billing.Snapsh
 		fn(sub.snapshot())
 		return nil
 	})
+}
+
+// ReadSubscription は billing.SubscriptionReader を満たす（秘密鍵が要る）。
+func (p *Provider) ReadSubscription(ctx context.Context, id string) (billing.Snapshot, error) {
+	b, err := p.call(ctx, http.MethodGet, "/v1/subscriptions/"+url.PathEscape(id), nil)
+	var ae *apiError
+	if errors.As(err, &ae) {
+		switch ae.status {
+		case http.StatusNotFound:
+			return billing.Snapshot{}, fmt.Errorf("%w: %w", billing.ErrNotFound, err)
+		case http.StatusUnauthorized, http.StatusForbidden: // 制限付きキーに Subscriptions の読み取りが無い
+			return billing.Snapshot{}, fmt.Errorf("%w: %w", billing.ErrUnsupported, err)
+		}
+	}
+	if err != nil {
+		return billing.Snapshot{}, err
+	}
+	var sub subscription
+	if err := json.Unmarshal(b, &sub); err != nil {
+		return billing.Snapshot{}, fmt.Errorf("stripe: subscription %s: %w", id, err)
+	}
+	return sub.snapshot()
 }

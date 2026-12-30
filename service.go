@@ -121,8 +121,43 @@ func (s *Service) log() *slog.Logger {
 	return slog.Default()
 }
 
+// SubscriptionReader は契約を 1 件読める決済サービス。
+type SubscriptionReader interface {
+	// ReadSubscription は契約の今の状態を読む。EventID と OccurredAt は呼ぶ側が埋める。
+	// 読む設定（API キー）が無ければ ErrUnsupported、契約が無ければ ErrNotFound を包んで返す。
+	ReadSubscription(ctx context.Context, id string) (Snapshot, error)
+}
+
+// errSameTime は、記録と同じ時刻のスナップショットなので、どちらが新しいか分からない。
+var errSameTime = errors.New("billing: cannot tell which snapshot is newer")
+
+// ApplyFrom は Apply と同じ。イベントの時刻は秒までで、届く順も決まっていないので、記録と同じ時刻のイベントでは
+// どちらが新しいか分からない。そのときは決済サービス p から契約の今の状態を読んで反映する。
+func (s *Service) ApplyFrom(ctx context.Context, p any, snap Snapshot) error {
+	r, ok := p.(SubscriptionReader)
+	if !ok {
+		return s.Apply(ctx, snap)
+	}
+	err := s.apply(ctx, snap, true)
+	if !errors.Is(err, errSameTime) {
+		return err
+	}
+	cur, err := r.ReadSubscription(ctx, snap.SubscriptionID)
+	switch {
+	case errors.Is(err, ErrUnsupported) || errors.Is(err, ErrNotFound):
+		cur = snap // 読めないので、後から届いた方を使う
+	case err != nil:
+		return err
+	}
+	cur.Provider, cur.EventID, cur.OccurredAt = snap.Provider, snap.EventID, snap.OccurredAt
+	return s.apply(ctx, cur, false)
+}
+
 // Apply はスナップショットを契約に反映し、反映先に送る操作を積む。送るのは Dispatch。
-func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
+func (s *Service) Apply(ctx context.Context, snap Snapshot) error { return s.apply(ctx, snap, false) }
+
+// apply は Apply の中身。strict なら、記録と同じ時刻のスナップショットは反映せずに errSameTime を返す。
+func (s *Service) apply(ctx context.Context, snap Snapshot, strict bool) error {
 	t, err := s.termsOf(snap)
 	if err != nil {
 		return err
@@ -133,6 +168,9 @@ func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
 		func(sub Subscription, found bool) (Subscription, []Op, error) {
 			if found && snap.OccurredAt.Before(sub.LastEventAt) {
 				return sub, nil, nil // 古いスナップショット
+			}
+			if strict && found && snap.OccurredAt.Equal(sub.LastEventAt) {
+				return sub, nil, errSameTime
 			}
 			if !found {
 				sub = Subscription{ID: subID, Provider: snap.Provider, ProviderID: snap.SubscriptionID}

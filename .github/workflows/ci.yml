@@ -27,6 +27,8 @@ jobs:
     env:
       # PostgreSQL のストアの契約テスト（未設定ならスキップする）
       BILLING_TEST_POSTGRES: postgres://billing:billing@127.0.0.1:5432/billing?sslmode=disable
+      # Stripe の公式の API の定義と、送る内容を照らすテスト（未設定ならスキップする）
+      BILLING_TEST_STRIPE_MOCK: http://127.0.0.1:12111
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +39,11 @@ jobs:
           go-version: "1.27.x"
       - name: go vet
         run: go vet ./...
+      - name: start stripe-mock
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/stripe/stripe-mock@v0.208.0
+          "$RUNNER_TEMP/stripe-mock" -http-port 12111 > "$RUNNER_TEMP/stripe-mock.log" 2>&1 &
+          curl -s --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:12111/
       - name: go test
         run: go test -race -count=1 ./...
       - name: breaking changes (VERSIONING.md)

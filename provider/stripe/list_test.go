@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,5 +50,34 @@ func TestListSubscriptions(t *testing.T) {
 	}
 	if snaps[1].State != billing.SubEnded {
 		t.Fatalf("canceled = %+v", snaps[1])
+	}
+}
+
+func TestReadSubscription(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/subscriptions/sub_1" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(`{"id":"sub_1","status":"active","items":{"data":[{"quantity":2,"price":{"id":"price_basic"}}]}}`))
+	}))
+	defer srv.Close()
+	p := &Provider{SecretKey: "rk_test", APIBase: srv.URL, Client: srv.Client()}
+	if s, err := p.ReadSubscription(context.Background(), "sub_1"); err != nil || s.Quantity != 2 || s.State != billing.SubActive {
+		t.Fatalf("%+v %v", s, err)
+	}
+	for code, want := range map[int]error{http.StatusNotFound: billing.ErrNotFound, http.StatusForbidden: billing.ErrUnsupported} {
+		status = code
+		if _, err := p.ReadSubscription(context.Background(), "sub_1"); !errors.Is(err, want) {
+			t.Errorf("%d: %v", code, err)
+		}
+	}
+	status = http.StatusInternalServerError
+	if _, err := p.ReadSubscription(context.Background(), "sub_1"); err == nil || errors.Is(err, billing.ErrUnsupported) || errors.Is(err, billing.ErrNotFound) {
+		t.Errorf("500: %v", err)
+	}
+	if _, err := (&Provider{}).ReadSubscription(context.Background(), "sub_1"); !errors.Is(err, billing.ErrUnsupported) {
+		t.Errorf("no key: %v", err)
 	}
 }

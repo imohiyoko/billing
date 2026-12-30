@@ -311,7 +311,7 @@ func share(units, part, total int64) int64 {
 // ReconcileCredits は決済サービス p の支払いの一覧で、取りこぼしたクレジットの支払いと返金を台帳に足す。
 func (s *Service) ReconcileCredits(ctx context.Context, p CreditLister) (ReconcileReport, error) {
 	var rep ReconcileReport
-	start := s.now()
+	start := s.listedAt()
 	err := p.ListCredits(ctx, start, func(snap CreditSnapshot, err error) {
 		if err != nil {
 			rep.fail(p.Name(), err)

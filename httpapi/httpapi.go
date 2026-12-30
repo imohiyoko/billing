@@ -137,7 +137,7 @@ func Handler(svc *billing.Service, providers []billing.Provider, opts Options) h
 			return
 		}
 		for _, s := range snaps {
-			if err := svc.Apply(r.Context(), s); err != nil {
+			if err := svc.ApplyFrom(r.Context(), p, s); err != nil {
 				// 決済サービスに再送させる（設定を直せば次の再送で通る）
 				logger.Error("billing: could not apply webhook", "provider", p.Name(), "event", s.EventID, "err", err)
 				http.Error(w, "could not apply", http.StatusInternalServerError)
