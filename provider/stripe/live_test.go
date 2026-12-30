@@ -258,7 +258,12 @@ func (w *world) until(what string, ok func() error) {
 
 func (w *world) poll(what string, ok func() error) {
 	w.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
+	w.pollFor(2*time.Minute, what, ok)
+}
+
+func (w *world) pollFor(limit time.Duration, what string, ok func() error) {
+	w.t.Helper()
+	deadline := time.Now().Add(limit)
 	for {
 		err := ok()
 		if err == nil {
@@ -440,7 +445,7 @@ func TestLiveSubscription(t *testing.T) {
 		t.Logf("portal is not available (save its settings in the Stripe dashboard to test it): %d %v", code, o)
 	}
 
-	t.Log("使用量がメーターに届く")
+	t.Log("使用量を記録して送る")
 	if r := w.use(org, "use_1", 10); r["status"] != "recorded" || num(r, "units") != 500 {
 		t.Fatalf("usage = %v", r)
 	}
@@ -452,17 +457,7 @@ func TestLiveSubscription(t *testing.T) {
 		t.Fatalf("reported %d %v", n, err)
 	}
 	w.shift = 0
-	w.poll("meter adds up", func() error {
-		from := time.Now().Truncate(time.Hour).Add(-time.Hour)
-		sum := w.get("/v1/billing/meters/"+w.meter+"/event_summaries", "customer", customer,
-			"start_time", strconv.FormatInt(from.Unix(), 10), "end_time", strconv.FormatInt(from.Add(3*time.Hour).Unix(), 10))
-		data, _ := sum["data"].([]any)
-		if len(data) != 1 || num(data[0].(object), "aggregated_value") != 500 {
-			return fmt.Errorf("summaries = %v", data)
-		}
-		return nil
-	})
-
+	reported := time.Now() // Stripe は後から足し上げる。1 か月後に進める前に確かめる
 	t.Log("席の変更が届く")
 	stripeSub := w.get("/v1/subscriptions/" + id)
 	seatItem := ""
@@ -491,6 +486,18 @@ func TestLiveSubscription(t *testing.T) {
 		})
 		return err
 	})
+
+	w.pollFor(8*time.Minute, "meter adds up", func() error {
+		from := time.Now().Truncate(time.Hour).Add(-time.Hour)
+		sum := w.get("/v1/billing/meters/"+w.meter+"/event_summaries", "customer", customer,
+			"start_time", strconv.FormatInt(from.Unix(), 10), "end_time", strconv.FormatInt(from.Add(3*time.Hour).Unix(), 10))
+		data, _ := sum["data"].([]any)
+		if len(data) != 1 || num(data[0].(object), "aggregated_value") != 500 {
+			return fmt.Errorf("summaries = %v", data)
+		}
+		return nil
+	})
+	t.Logf("メーターの合計に出るまで %s", time.Since(reported).Round(time.Second))
 
 	t.Log("1 か月後の請求書に、席と使った分と税が載る")
 	clock := str(w.post("/v1/test_helpers/test_clocks", "name", w.run, "customer", customer,
