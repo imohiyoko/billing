@@ -52,6 +52,10 @@ func (r *ReconcileReport) fail(id string, err error) {
 	r.Errors = append(r.Errors, fmt.Sprintf("%s: %v", id, err))
 }
 
+// listedAt は、これから読む一覧の時刻を返す。イベントの時刻は秒までなので、秒に切り捨てて揃える。切り捨てないと、
+// 一覧を読んだ後の、同じ秒のうちに起きたイベントを、古いものとして捨ててしまう。
+func (s *Service) listedAt() time.Time { return s.now().Truncate(time.Second) }
+
 // ReconcileProvider は決済サービス p の契約の一覧で billing の記録を直す。
 //
 // 記録と違う契約は、一覧を読み始めた時刻のスナップショットとして Apply する。その後に届いたイベントの方が新しいので、
@@ -59,7 +63,7 @@ func (r *ReconcileReport) fail(id string, err error) {
 // billing では使える状態なのに一覧に無い契約は、消されたのか読み損ねたのか分からないので、直さずに Missing で返す。
 func (s *Service) ReconcileProvider(ctx context.Context, p SubscriptionLister) (ReconcileReport, error) {
 	var rep ReconcileReport
-	start := s.now()
+	start := s.listedAt()
 	seen := map[string]bool{}
 	err := p.ListSubscriptions(ctx, func(snap Snapshot, err error) {
 		if err != nil {
@@ -123,7 +127,7 @@ func (s *Service) reconcileSnapshot(ctx context.Context, snap Snapshot, at time.
 			return false, nil // 記録と同じ
 		}
 	}
-	snap.EventID = fmt.Sprintf("reconcile:%d:%s", at.UnixNano(), snap.SubscriptionID)
+	snap.EventID = fmt.Sprintf("reconcile:%d:%s", s.now().UnixNano(), snap.SubscriptionID)
 	snap.OccurredAt = at
 	if err := s.Apply(ctx, snap); err != nil {
 		return false, err

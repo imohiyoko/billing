@@ -41,7 +41,7 @@ func (s *Store) GrantCredit(ctx context.Context, l billing.CreditLot, refs []bil
 
 func (s *Store) RevokeCredit(ctx context.Context, lotID string, revoked int64, at time.Time) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `update billing_credit_lots set revoked = $2, revoked_at = $3
-		where id = $1 and revoked <> $2 and (revoked_at is null or revoked_at <= $3)`, lotID, revoked, at)
+		where id = $1 and revoked <> $2 and (revoked_at is null or revoked_at < $3 or (revoked_at = $3 and revoked < $2))`, lotID, revoked, at)
 	return tag.RowsAffected() == 1, err
 }
 

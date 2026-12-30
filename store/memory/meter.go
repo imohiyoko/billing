@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"time"
@@ -77,7 +78,8 @@ func (s *Store) BuildMeterReports(_ context.Context, before time.Time) error {
 		r := made[k]
 		if r == nil {
 			r = &meterReport{state: billing.ReportPending, next: s.now(), MeterReport: billing.MeterReport{
-				ID: fmt.Sprintf("mem-%d", len(s.meterReports)+1), SubscriptionID: e.SubscriptionID, Meter: e.Meter}}
+				// 決済サービスは同じ識別子の報告を黙って捨てる。起動し直しても前と重ならないように、でたらめな値にする
+				ID: rand.Text(), SubscriptionID: e.SubscriptionID, Meter: e.Meter}}
 			made[k] = r
 			s.meterReports = append(s.meterReports, r)
 		}

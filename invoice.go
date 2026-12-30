@@ -389,7 +389,7 @@ func (s *Service) ReconcileInvoices(ctx context.Context, p InvoiceLister) (Recon
 	if r, ok := p.(InvoiceOwnerReader); ok {
 		owners = &ownerCache{r: r, seen: map[string]owner{}}
 	}
-	start := s.now()
+	start := s.listedAt()
 	err := p.ListInvoices(ctx, start, func(snap InvoiceSnapshot, err error) {
 		if err != nil {
 			rep.fail(p.Name(), err)

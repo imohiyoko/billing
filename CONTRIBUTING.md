@@ -35,6 +35,19 @@ export BILLING_TEST_POSTGRES='postgres://billing:billing@127.0.0.1:5432/billing?
 go test -race ./...
 ```
 
+Stripe とのやり取りを変えたら、送る内容を Stripe の公式の API の定義と照らすテストも動かしてください（CI でも動きます）。鍵は要りません。
+
+```sh
+go run github.com/stripe/stripe-mock@v0.208.0 -http-port 12111 &   # 待ち受けが始まってから、次を動かす
+BILLING_TEST_STRIPE_MOCK=http://127.0.0.1:12111 go test ./provider/stripe
+```
+
+本物の Stripe のテスト環境で、購入から突き合わせまでを通すテストもあります。テスト用の鍵（`sk_test_...`）が要り、本番の鍵では動きません。商品や顧客を作って片付けるので、専用のサンドボックスを使ってください。このリポジトリでは、シークレット `STRIPE_TEST_SECRET_KEY` があるときに GitHub Actions でも動きます。
+
+```sh
+BILLING_TEST_STRIPE_KEY=sk_test_... go test -count=1 -v -run TestLive -timeout 20m ./provider/stripe
+```
+
 ## このリポジトリの決まり
 
 - HTTP の API を変えたら、[api/openapi.json](api/openapi.json) も直してください。テストが、実際のやり取りをすべてこの定義と照らします

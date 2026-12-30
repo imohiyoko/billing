@@ -1,0 +1,43 @@
+# 本物の Stripe のテスト環境で、購入から突き合わせまでを通す（provider/stripe/live_test.go）。
+# リポジトリのシークレット STRIPE_TEST_SECRET_KEY（sk_test_...）が無ければ、何もせずに終わる。フォークからの PR には渡らない。
+name: Stripe
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 20 * * 0" # 月曜 5:17（日本時間）。Stripe の側の変化に気づくため
+  push:
+    branches: [main]
+    paths: &paths ["*.go", "go.mod", "httpapi/**", "provider/stripe/**", "store/memory/**", ".github/workflows/stripe.yml"]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stripe-test-account # 同じテスト環境を使うので、1 つずつ動かす
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.x"
+      - name: test against Stripe
+        env:
+          BILLING_TEST_STRIPE_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+        run: |
+          if [ -z "$BILLING_TEST_STRIPE_KEY" ]; then
+            echo "::notice::STRIPE_TEST_SECRET_KEY is not set; the test against Stripe did not run"
+            exit 0
+          fi
+          go test -count=1 -v -run '^TestLive' -timeout 20m ./provider/stripe
