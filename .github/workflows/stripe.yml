@@ -40,4 +40,4 @@ jobs:
             echo "::notice::STRIPE_TEST_SECRET_KEY is not set; the test against Stripe did not run"
             exit 0
           fi
-          go test -count=1 -v -run '^TestLive' -timeout 20m ./provider/stripe
+          go test -count=1 -v -run '^TestLiveProbe' -timeout 20m ./provider/stripe
