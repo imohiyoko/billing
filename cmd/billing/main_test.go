@@ -34,6 +34,7 @@ func TestLoad(t *testing.T) {
 		"crm no setup":                 {"BILLING_CRM", "webhook"},
 		"bad crm":                      {"BILLING_CRM", "salesforce"},
 		"bad interval":                 {"BILLING_RECONCILE_INTERVAL", "hourly"},
+		"bad min aal":                  {"BILLING_MIN_AAL", "4"},
 		"introspection without client": {"BILLING_INTROSPECTION_URL", "https://iam/oauth2/introspect"},
 	} {
 		m := map[string]string{}

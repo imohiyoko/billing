@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -221,7 +222,16 @@ func load(env func(string) string) (config, error) {
 		if a.ClientID == "" || a.ClientSecret == "" || a.Audience == "" {
 			return c, errors.New("BILLING_INTROSPECTION_URL needs BILLING_INTROSPECTION_CLIENT_ID, BILLING_INTROSPECTION_CLIENT_SECRET and BILLING_INTROSPECTION_AUDIENCE")
 		}
+		if v := env("BILLING_MIN_AAL"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || n > 3 {
+				return c, fmt.Errorf("BILLING_MIN_AAL must be 0 to 3 (got %q)", v)
+			}
+			a.MinAAL = n
+		}
 		c.auths = append(c.auths, a)
+	} else if v := env("BILLING_MIN_AAL"); v != "" && v != "0" {
+		return c, errors.New("BILLING_MIN_AAL needs BILLING_INTROSPECTION_URL")
 	}
 	issuer, err := loadIssuer(env)
 	if err != nil {

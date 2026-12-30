@@ -28,8 +28,11 @@ type Authenticator struct {
 	ClientID     string // イントロスペクションに使う連携先の認証情報（client_secret_basic）
 	ClientSecret string
 	Audience     string // billing のリソースの URI。空なら aud を確かめない
-	Client       *http.Client
-	Now          func() time.Time
+	// MinAAL は、人のトークンに求めるログインの強さ（NIST SP 800-63B の AAL。1〜3。iam の aal）。0 なら求めない。
+	// 強さが分からないトークンは足りないとして断り、サービスアカウント（principal_type で分かるもの）には求めない。
+	MinAAL int
+	Client *http.Client
+	Now    func() time.Time
 
 	once sync.Once
 	c    *introspect.Client
@@ -56,6 +59,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (httpapi
 	id := t.Principal()
 	if id == "" {
 		return httpapi.Caller{}, fmt.Errorf("%w: active token has neither sub nor client_id", httpapi.ErrUnauthenticated)
+	}
+	if !t.MeetsAAL(a.MinAAL) {
+		return httpapi.Caller{}, &httpapi.StepUpError{Challenge: introspect.StepUpChallenge(a.MinAAL)}
 	}
 	typ := audit.ActorServiceAccount
 	if t.PrincipalType == audit.ActorUser {
