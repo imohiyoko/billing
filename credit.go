@@ -97,6 +97,7 @@ type CreditStore interface {
 	// 単位数が前より多ければ増やす（減らさない）。refs は払った相手の顧客に付ける外部の ID。
 	GrantCredit(ctx context.Context, lot CreditLot, refs []ExternalRef) (changed bool, err error)
 	// RevokeCredit は取り消した分を revoked にし、変わったかを返す。at より新しい時刻の取り消しが記録にあれば何もしない。
+	// 同じ時刻なら多い方を残す（返金の合計は増えていくので、少ない方が古い）。
 	RevokeCredit(ctx context.Context, lotID string, revoked int64, at time.Time) (changed bool, err error)
 	// CreditLot はクレジットを 1 件返す。
 	CreditLot(ctx context.Context, id string) (CreditLot, bool, error)

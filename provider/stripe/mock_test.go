@@ -12,7 +12,7 @@ import (
 // TestStripeMock は、送る内容を Stripe の公式の API の定義と照らす。stripe-mock（https://github.com/stripe/stripe-mock）は、
 // 定義に無い項目や、形の違う値を断る。返る中身は見本なので、状態の移り変わりは確かめられない（それは live_test.go）。
 //
-//	go run github.com/stripe/stripe-mock@v0.208.0 -http-port 12111 &
+//	go run github.com/stripe/stripe-mock@v0.208.0 -http-port 12111 &   # 待ち受けが始まってから、次を動かす
 //	BILLING_TEST_STRIPE_MOCK=http://127.0.0.1:12111 go test ./provider/stripe
 func TestStripeMock(t *testing.T) {
 	base := os.Getenv("BILLING_TEST_STRIPE_MOCK")

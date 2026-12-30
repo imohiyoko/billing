@@ -131,6 +131,12 @@ type SubscriptionReader interface {
 // errSameTime は、記録と同じ時刻のスナップショットなので、どちらが新しいか分からない。
 var errSameTime = errors.New("billing: cannot tell which snapshot is newer")
 
+// reread は、記録と同じ時刻のスナップショットの代わりに、決済サービスから読み直した契約の今の状態を反映するときの条件。
+type reread struct {
+	base  Subscription // 読む前の記録。書くときに変わっていれば、読んだ状態の方が古いかもしれないので反映しない
+	since time.Time    // プランが変わっていたときの、変わった時刻（分かるのは読んだ時刻まで）
+}
+
 // ApplyFrom は Apply と同じ。イベントの時刻は秒までで、届く順も決まっていないので、記録と同じ時刻のイベントでは
 // どちらが新しいか分からない。そのときは決済サービス p から契約の今の状態を読んで反映する。
 func (s *Service) ApplyFrom(ctx context.Context, p any, snap Snapshot) error {
@@ -138,26 +144,51 @@ func (s *Service) ApplyFrom(ctx context.Context, p any, snap Snapshot) error {
 	if !ok {
 		return s.Apply(ctx, snap)
 	}
-	err := s.apply(ctx, snap, true)
-	if !errors.Is(err, errSameTime) {
-		return err
+	id := SubscriptionID(snap.Provider, snap.SubscriptionID)
+	var err error
+	for range 3 { // 読んでいる間に記録が変わったら、読み直す
+		base, _, serr := s.Store.Subscription(ctx, id)
+		if serr != nil {
+			return serr
+		}
+		if err = s.apply(ctx, snap, true, nil); !errors.Is(err, errSameTime) {
+			return err
+		}
+		at := s.now().UTC()
+		cur, rerr := r.ReadSubscription(ctx, snap.SubscriptionID)
+		switch {
+		case errors.Is(rerr, ErrUnsupported) || errors.Is(rerr, ErrNotFound):
+			return s.Apply(ctx, snap) // 読めないので、後から届いた方を使う
+		case rerr != nil:
+			return rerr
+		}
+		cur.Provider, cur.EventID, cur.OccurredAt = snap.Provider, snap.EventID, snap.OccurredAt
+		re := &reread{base: base, since: at}
+		if was, terr := s.termsOf(snap); terr == nil {
+			if now, terr := s.termsOf(cur); terr == nil && now.PlanID == was.PlanID {
+				re.since = snap.OccurredAt.UTC() // イベントのときから同じプランだった
+			}
+		}
+		if err = s.apply(ctx, cur, false, re); !errors.Is(err, errSameTime) {
+			return err
+		}
 	}
-	cur, err := r.ReadSubscription(ctx, snap.SubscriptionID)
-	switch {
-	case errors.Is(err, ErrUnsupported) || errors.Is(err, ErrNotFound):
-		cur = snap // 読めないので、後から届いた方を使う
-	case err != nil:
-		return err
-	}
-	cur.Provider, cur.EventID, cur.OccurredAt = snap.Provider, snap.EventID, snap.OccurredAt
-	return s.apply(ctx, cur, false)
+	return err // 決済サービスに再送させる
 }
 
 // Apply はスナップショットを契約に反映し、反映先に送る操作を積む。送るのは Dispatch。
-func (s *Service) Apply(ctx context.Context, snap Snapshot) error { return s.apply(ctx, snap, false) }
+func (s *Service) Apply(ctx context.Context, snap Snapshot) error {
+	return s.apply(ctx, snap, false, nil)
+}
+
+// sameRecord は、契約の記録の、スナップショットで変わる所が同じかを返す。
+func sameRecord(a, b Subscription) bool {
+	return a.LastEventAt.Equal(b.LastEventAt) && a.Status == b.Status && a.PlanID == b.PlanID && a.Seats == b.Seats &&
+		a.MachineSeats == b.MachineSeats && a.Meter == b.Meter && sameTime(a.EndsAt, b.EndsAt)
+}
 
 // apply は Apply の中身。strict なら、記録と同じ時刻のスナップショットは反映せずに errSameTime を返す。
-func (s *Service) apply(ctx context.Context, snap Snapshot, strict bool) error {
+func (s *Service) apply(ctx context.Context, snap Snapshot, strict bool, re *reread) error {
 	t, err := s.termsOf(snap)
 	if err != nil {
 		return err
@@ -170,6 +201,9 @@ func (s *Service) apply(ctx context.Context, snap Snapshot, strict bool) error {
 				return sub, nil, nil // 古いスナップショット
 			}
 			if strict && found && snap.OccurredAt.Equal(sub.LastEventAt) {
+				return sub, nil, errSameTime
+			}
+			if re != nil && !sameRecord(sub, re.base) {
 				return sub, nil, errSameTime
 			}
 			if !found {
@@ -191,6 +225,9 @@ func (s *Service) apply(ctx context.Context, snap Snapshot, strict bool) error {
 			}
 			if n := len(next.Plans); next.PlanID != "" && (n == 0 || next.Plans[n-1].PlanID != next.PlanID) {
 				p := PlanPeriod{PlanID: next.PlanID, Since: snap.OccurredAt.UTC()}
+				if re != nil {
+					p.Since = re.since
+				}
 				if n > 0 {
 					p.After = confirmed.UTC()
 				}

@@ -37,7 +37,7 @@ func (s *Store) RevokeCredit(_ context.Context, lotID string, revoked int64, at 
 	if l == nil {
 		return false, fmt.Errorf("memory: no credit %s", lotID)
 	}
-	if l.Revoked == revoked || at.Before(s.creditAt[lotID]) {
+	if last := s.creditAt[lotID]; l.Revoked == revoked || at.Before(last) || at.Equal(last) && revoked < l.Revoked {
 		return false, nil
 	}
 	l.Revoked, s.creditAt[lotID] = revoked, at

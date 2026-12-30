@@ -639,8 +639,15 @@ func TestLiveReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(subs)
-	if err := errors.Join(w.deliver(), w.sub(id, func(s billing.Subscription) bool { return s.Status == billing.StatusEnded })); err != nil {
+	ended := func() error {
+		return w.sub(id, func(s billing.Subscription) bool { return s.Status == billing.StatusEnded })
+	}
+	if err := ended(); err != nil {
 		t.Error(err)
 	}
 	w.wantOps("end")
+	if err := errors.Join(w.deliver(), ended()); err != nil { // 遅れて届いた通知では、何も変わらない
+		t.Error(err)
+	}
+	w.wantOps("")
 }

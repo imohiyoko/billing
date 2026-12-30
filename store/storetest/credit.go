@@ -111,6 +111,7 @@ func testCredits(t *testing.T, newStore func(*testing.T, *Clock) billing.Store) 
 	revoke(50, 2*time.Hour, false)
 	revoke(10, time.Minute, false) // 古い返金の知らせ
 	revoke(100, 3*time.Hour, true)
+	revoke(60, 3*time.Hour, false) // 同じ時刻なら、少ない方が古い
 	l, ok, err := s.CreditLot(ctx, paid.ID)
 	must(err)
 	if !ok || l.Revoked != 100 || l.Remaining() != 0 {

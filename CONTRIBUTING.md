@@ -38,7 +38,7 @@ go test -race ./...
 Stripe とのやり取りを変えたら、送る内容を Stripe の公式の API の定義と照らすテストも動かしてください（CI でも動きます）。鍵は要りません。
 
 ```sh
-go run github.com/stripe/stripe-mock@v0.208.0 -http-port 12111 &
+go run github.com/stripe/stripe-mock@v0.208.0 -http-port 12111 &   # 待ち受けが始まってから、次を動かす
 BILLING_TEST_STRIPE_MOCK=http://127.0.0.1:12111 go test ./provider/stripe
 ```
 
