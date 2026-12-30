@@ -43,3 +43,11 @@ jobs:
         run: go run github.com/imohiyoko/imohiyoko-go/cmd/breaking -go ./... -openapi api/openapi.json
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+  # 変更の記録に新しい版があれば出す（VERSIONING.md）
+  publish:
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    uses: imohiyoko/imohiyoko-go/.github/workflows/publish.yml@eb11abe9758c841e73281a570e699b5c5491f4a1 # main
