@@ -1,0 +1,1554 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "billing",
+    "version": "1",
+    "description": "購入の入り口・請求書・使用量・クレジットの API。使い方は README。\n\n約束：/v1 には足すだけにする（VERSIONING.md）。呼ぶ側は、知らない項目と知らない値を無視する。要求の知らない項目は断る。"
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/v1/checkout": {
+      "post": {
+        "operationId": "checkout",
+        "summary": "契約の決済画面を作る",
+        "description": "要るスコープ：billing:checkout",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/URL"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "取引の内容（description）が要る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "この決済サービスではできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "決済サービスの失敗",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/portal": {
+      "post": {
+        "operationId": "portal",
+        "summary": "顧客ポータルの画面を作る",
+        "description": "要るスコープ：billing:portal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/URL"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "取引の内容（description）が要る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "この決済サービスではできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "決済サービスの失敗",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/invoices": {
+      "get": {
+        "operationId": "listInvoices",
+        "summary": "請求書の一覧（新しい順）",
+        "description": "要るスコープ：billing:invoices",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "description": "負担する Org。省くと、許されたものすべて",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "この時刻以後",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "この時刻より前",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "前のページの next_after",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "件数（既定 50）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/invoices/{id}": {
+      "get": {
+        "operationId": "getInvoice",
+        "summary": "請求書を読む",
+        "description": "要るスコープ：billing:invoices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/invoices/{id}/document": {
+      "post": {
+        "operationId": "invoiceDocument",
+        "summary": "請求書の書類を出す",
+        "description": "要るスコープ：billing:invoices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "取引の内容（description）が要る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "この決済サービスではできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "決済サービスの失敗",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/usage": {
+      "post": {
+        "operationId": "recordUsage",
+        "summary": "使用量を報告する",
+        "description": "要るスコープ：billing:usage",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageResults"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "この決済サービスではできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "readUsage",
+        "summary": "使用量の合計を読む",
+        "description": "要るスコープ：billing:usage.read",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "description": "Org に属する呼び出し元は省ける",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "description": "この時刻以後",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "description": "この時刻より前",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageTotals"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credits/checkout": {
+      "post": {
+        "operationId": "creditCheckout",
+        "summary": "クレジットを買う決済画面を作る",
+        "description": "要るスコープ：billing:checkout",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditCheckoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/URL"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "無い",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "取引の内容（description）が要る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "この決済サービスではできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "決済サービスの失敗",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credits": {
+      "get": {
+        "operationId": "readCredits",
+        "summary": "クレジットの残高を読む",
+        "description": "要るスコープ：billing:usage.read",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "description": "Org に属する呼び出し元は省ける",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credits"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力の誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "トークンが無いか、受け付けられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "スコープが足りないか、ほかの Org",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "記録を読み書きできない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "トークンを確かめられない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "機械で見分けるための理由。unauthorized・insufficient_scope・org_required・forbidden_org・forbidden・invalid_json・invalid_request・description_required・not_found・unsupported・provider_error・auth_unavailable・internal。増えることがある"
+          },
+          "message": {
+            "type": "string",
+            "description": "人が読むための説明。文は変わることがある"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "ExternalRef": {
+        "type": "object",
+        "properties": {
+          "system": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "system",
+          "kind",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "URL": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "CheckoutRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "決済サービス（stripe など）"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "machine_seats": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage": {
+            "type": "string",
+            "description": "使った分の払い方。postpaid か prepaid。省くと、プランに従量の価格があれば postpaid"
+          },
+          "org_id": {
+            "type": "string",
+            "description": "契約の Org"
+          },
+          "payer_org_id": {
+            "type": "string",
+            "description": "負担する Org。省くと org_id"
+          },
+          "success_url": {
+            "type": "string"
+          },
+          "cancel_url": {
+            "type": "string"
+          },
+          "customer_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRef"
+            }
+          },
+          "subscription_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRef"
+            }
+          }
+        },
+        "required": [
+          "provider",
+          "plan_id",
+          "org_id",
+          "success_url",
+          "cancel_url"
+        ],
+        "additionalProperties": false
+      },
+      "PortalRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string",
+            "description": "負担する Org"
+          },
+          "return_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "org_id",
+          "return_url"
+        ],
+        "additionalProperties": false
+      },
+      "Tax": {
+        "type": "object",
+        "properties": {
+          "rate_id": {
+            "type": "string",
+            "description": "決済サービスの税率の ID"
+          },
+          "rate_percent": {
+            "type": "string",
+            "description": "税率（10 など）。決済サービスの ID しか分からなければ無い"
+          },
+          "taxable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "amount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inclusive": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "taxable",
+          "amount",
+          "inclusive"
+        ]
+      },
+      "Invoice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "invoice か credit_note（返金）"
+          },
+          "original_id": {
+            "type": "string",
+            "description": "返金の書類の、元の請求書"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "payer_org_id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "open・paid・uncollectible・void。返金の書類は issued・void"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "通貨の最小単位（日本円なら円）。返金の書類も正の数"
+          },
+          "tax": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "taxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tax"
+            }
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "paid_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "self_issued": {
+            "type": "boolean",
+            "description": "billing が発行した書類か"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "provider",
+          "payer_org_id",
+          "number",
+          "status",
+          "currency",
+          "total",
+          "tax",
+          "taxes",
+          "issued_at",
+          "self_issued"
+        ]
+      },
+      "InvoiceList": {
+        "type": "object",
+        "properties": {
+          "invoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Invoice"
+            }
+          },
+          "next_after": {
+            "type": "string",
+            "description": "空でなければ、after に入れて次を読む"
+          }
+        },
+        "required": [
+          "invoices",
+          "next_after"
+        ]
+      },
+      "DocumentRequest": {
+        "type": "object",
+        "properties": {
+          "recipient": {
+            "type": "string",
+            "description": "宛名。billing が発行した書類では要る"
+          },
+          "description": {
+            "type": "string",
+            "description": "取引の内容。Org に属する呼び出し元は渡せない"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Document": {
+        "type": "object",
+        "description": "url か html のどちらか 1 つ",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "決済サービスの PDF。期限がある"
+          },
+          "html": {
+            "type": "string",
+            "description": "billing が発行した書類"
+          }
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "properties": {
+                "event_id": {
+                  "type": "string",
+                  "description": "呼び出しごとに決まる値。同じ Org の同じ値は 1 回だけ数える"
+                },
+                "org_id": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1,
+                  "description": "回数。省くと 1"
+                },
+                "occurred_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "省くと受け取った時刻"
+                }
+              },
+              "required": [
+                "event_id",
+                "org_id",
+                "operation"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "additionalProperties": false
+      },
+      "UsageResults": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "event_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "recorded・duplicate・rejected"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "rejected のとき。unknown_operation・no_subscription・too_old・in_future"
+                },
+                "units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "credit_units": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "クレジットで払った分"
+                },
+                "uncovered_units": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "払えなかった分（請求しない）"
+                }
+              },
+              "required": [
+                "event_id",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "results"
+        ]
+      },
+      "UsageTotals": {
+        "type": "object",
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "meter": {
+                  "type": "string"
+                },
+                "units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "credit_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "uncovered_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "sent_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "failed_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "operation": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "units": {
+                        "type": "integer",
+                        "format": "int64"
+                      }
+                    },
+                    "required": [
+                      "operation",
+                      "quantity",
+                      "units"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "meter",
+                "units",
+                "credit_units",
+                "uncovered_units",
+                "sent_units",
+                "failed_units",
+                "operations"
+              ]
+            }
+          }
+        },
+        "required": [
+          "org_id",
+          "from",
+          "to",
+          "meters"
+        ]
+      },
+      "CreditCheckoutRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "credit": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "org_id": {
+            "type": "string",
+            "description": "契約の Org"
+          },
+          "payer_org_id": {
+            "type": "string",
+            "description": "負担する Org。省くと org_id"
+          },
+          "success_url": {
+            "type": "string"
+          },
+          "cancel_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "credit",
+          "org_id",
+          "success_url",
+          "cancel_url"
+        ],
+        "additionalProperties": false
+      },
+      "Credits": {
+        "type": "object",
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "meter": {
+                  "type": "string"
+                },
+                "allowed": {
+                  "type": "boolean",
+                  "description": "これから使う分を払えるか"
+                },
+                "postpaid": {
+                  "type": "boolean"
+                },
+                "remaining_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "paid_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "free_units": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "credits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "description": "paid・free・included"
+                      },
+                      "units": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "used_units": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "refunded_units": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "remaining_units": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "starts_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "expires_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "kind",
+                      "units",
+                      "used_units",
+                      "refunded_units",
+                      "remaining_units",
+                      "starts_at",
+                      "expires_at"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "meter",
+                "allowed",
+                "postpaid",
+                "remaining_units",
+                "paid_units",
+                "free_units",
+                "credits"
+              ]
+            }
+          }
+        },
+        "required": [
+          "org_id",
+          "meters"
+        ]
+      }
+    }
+  }
+}

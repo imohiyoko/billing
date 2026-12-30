@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # 壊れる変更を、1 つ前のコミット（マージ先）と比べて見つける
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.27.x"
@@ -38,5 +39,7 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -race -count=1 ./...
+      - name: breaking changes (VERSIONING.md)
+        run: go run github.com/imohiyoko/imohiyoko-go/cmd/breaking -go ./... -openapi api/openapi.json
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)

@@ -9,6 +9,8 @@
 > 実験段階。契約の状態の反映・購入の入り口・[突き合わせ](#突き合わせ)・[請求書と税](#請求書と税)・[従量課金](#従量課金)・[前払いのクレジット](#前払いのクレジット)まではある。返金の操作は決済サービスの画面で行う。
 > 本番で使う前に、使う決済サービスのテスト環境で、購入から解約までを通して確かめること。
 
+版の付け方と何を壊さないかは [VERSIONING.md](VERSIONING.md)、版ごとの変更は [CHANGELOG.md](CHANGELOG.md)。
+
 ## 役割
 
 - **決済**: 決済サービスとの連携（支払いの受け付け、結果の受け取り）
@@ -303,6 +305,8 @@ billing には持たない。
 Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 
 ### 購入の入り口の API
+
+ここから下の API の形の定義は [`api/openapi.json`](api/openapi.json)（OpenAPI）。
 
 自分のアプリや営業側のシステムのサーバーから、`Authorization: Bearer <鍵かトークン>` を付けて呼ぶ。
 ブラウザから直接は呼ばない。`BILLING_API_KEY` も `BILLING_INTROSPECTION_URL` も無ければ API を出さない。

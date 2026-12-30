@@ -41,7 +41,7 @@ func TestUsageCountsCallers(t *testing.T) {
 		"crm":    {ID: "sa_crm", Scopes: []string{httpapi.ScopeCheckout}, ClientID: "cl_crm"},
 		"person": {ID: "u_1", OrgID: "org_1", Type: "user", Scopes: []string{httpapi.ScopeCheckout}},
 	}
-	h := httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}, Usage: c})
+	h := handler(t, svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}, Usage: c})
 	call := func(path, token string) {
 		body := `{"provider":"payjp","plan_id":"pro","org_id":"org_1","success_url":"https://ok","cancel_url":"https://ng"}`
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
