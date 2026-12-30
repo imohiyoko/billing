@@ -392,7 +392,9 @@ func liveKey(t *testing.T) string {
 
 // TestLiveSubscription は、購入、利用権、請求書と税、使用量の請求、席の変更、返金、支払いの失敗、解約を通す。
 func TestLiveSubscription(t *testing.T) {
-	w := newWorld(t, liveKey(t), "")
+	key := liveKey(t)
+	t.Parallel()
+	w := newWorld(t, key, "")
 	ctx := context.Background()
 	org := "org_" + w.run
 	order := object{"plan_id": "pro", "quantity": 3, "machine_seats": 2, "org_id": org,
@@ -474,8 +476,15 @@ func TestLiveSubscription(t *testing.T) {
 	w.wantOps("set_seats")
 
 	t.Log("返金の書類（クレジットノート）が載る")
-	refund := strconv.FormatInt(1100, 10)
-	w.post("/v1/credit_notes", "invoice", firstInvoice.ProviderID, "amount", refund, "refund_amount", refund)
+	// 明細を選んで発行する。金額だけ（amount）で発行すると、Stripe は税額を載せない
+	line := ""
+	for _, l := range w.get("/v1/invoices/" + firstInvoice.ProviderID)["lines"].(object)["data"].([]any) {
+		if num(l.(object), "amount") == 3*seatPrice {
+			line = str(l.(object), "id")
+		}
+	}
+	w.post("/v1/credit_notes", "invoice", firstInvoice.ProviderID, "lines[0][type]", "invoice_line_item", "lines[0][invoice_line_item]", line,
+		"lines[0][quantity]", "1", "refund_amount", strconv.Itoa(seatPrice*11/10))
 	w.until("credit note", func() error {
 		_, err := w.invoice(org, func(i billing.Invoice) bool {
 			return i.Kind == billing.InvoiceCredit && i.OriginalID == firstInvoice.ID && i.Total == 1100 && i.Tax == 100 && i.Status == billing.InvoiceIssued
@@ -555,7 +564,9 @@ func TestLiveSubscription(t *testing.T) {
 // TestLiveReconcile は、通知を 1 つも受け取らなくても、突き合わせで契約・請求書・クレジット・返金が揃うことと、後から届いた
 // 通知で二重にならないことを確かめる。
 func TestLiveReconcile(t *testing.T) {
-	w := newWorld(t, liveKey(t), "")
+	key := liveKey(t)
+	t.Parallel()
+	w := newWorld(t, key, "")
 	ctx := context.Background()
 	org := "org_" + w.run
 	// 同じアカウントのほかの契約は読めないので、誤りはログに出すだけにする
@@ -594,7 +605,6 @@ func TestLiveReconcile(t *testing.T) {
 	if got := num(s, "amount_total"); got != paid || str(s, "customer") != customer {
 		t.Errorf("credit checkout: total %d (want %d), customer %q (want %q)", got, paid, str(s, "customer"), customer)
 	}
-	reconcile(credits)
 	balance := func(want int64) error {
 		o := w.apiOK(http.MethodGet, "/v1/credits?org_id="+org, nil)
 		meters, _ := o["meters"].([]any)
@@ -603,9 +613,10 @@ func TestLiveReconcile(t *testing.T) {
 		}
 		return nil
 	}
-	if err := balance(2 * creditUnits); err != nil {
-		t.Fatal(err)
-	}
+	w.poll("credits", func() error { // 済んだ決済画面が一覧に出るまで、少しかかることがある
+		reconcile(credits)
+		return balance(2 * creditUnits)
+	})
 	if r := w.use(org, "use_1", 10); num(r, "credit_units") != 500 || num(r, "uncovered_units") != 0 {
 		t.Fatalf("usage = %v", r)
 	}
