@@ -1,8 +1,8 @@
 package memory
 
 import (
-	"crypto/rand"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"time"

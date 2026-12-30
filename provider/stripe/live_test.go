@@ -374,13 +374,15 @@ func (w *world) use(org, id string, quantity int) object {
 // advance はテスト用の時計を to まで進める。
 func (w *world) advance(clock string, to time.Time) {
 	w.t.Helper()
-	w.post("/v1/test_helpers/test_clocks/"+clock+"/advance", "frozen_time", strconv.FormatInt(to.Unix(), 10))
-	w.poll("test clock advances", func() error {
+	ready := func() error {
 		if s := str(w.get("/v1/test_helpers/test_clocks/"+clock), "status"); s != "ready" {
 			return fmt.Errorf("clock is %s", s)
 		}
 		return nil
-	})
+	}
+	w.poll("test clock is ready", ready) // 作った直後も、しばらくは進めている途中になる
+	w.post("/v1/test_helpers/test_clocks/"+clock+"/advance", "frozen_time", strconv.FormatInt(to.Unix(), 10))
+	w.poll("test clock advances", ready)
 	w.shift = time.Until(to)
 }
 
