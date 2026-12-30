@@ -114,6 +114,9 @@ func (f fakeAuth) Authenticate(_ context.Context, token string) (httpapi.Caller,
 	if token == "down" {
 		return httpapi.Caller{}, errors.New("iam is down")
 	}
+	if token == "weak" {
+		return httpapi.Caller{}, &httpapi.StepUpError{Challenge: `Bearer error="insufficient_user_authentication"`}
+	}
 	c, ok := f[token]
 	if !ok {
 		return httpapi.Caller{}, httpapi.ErrUnauthenticated
@@ -159,6 +162,16 @@ func TestTokenAuth(t *testing.T) {
 		if got := call(c.token, body(c.org, c.payer)); got != c.want {
 			t.Errorf("%s %s/%s = %d, want %d", c.token, c.org, c.payer, got, c.want)
 		}
+	}
+
+	// ログインの強さが足りないトークンは、やり直し方を返す
+	req := httptest.NewRequest(http.MethodPost, "/v1/checkout", strings.NewReader(body("org_1", "")))
+	req.Header.Set("Authorization", "Bearer weak")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != `Bearer error="insufficient_user_authentication"` ||
+		!strings.Contains(w.Body.String(), "insufficient_user_authentication") {
+		t.Errorf("step-up: %d %v %s", w.Code, w.Header(), w.Body)
 	}
 
 	// 固定の鍵が無くても、トークンだけで API を出せる

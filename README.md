@@ -288,6 +288,7 @@ billing には持たない。
 | `BILLING_INTROSPECTION_URL` | 購入の入り口の API をトークンで守るときの、イントロスペクション（RFC 7662）のエンドポイント |
 | `BILLING_INTROSPECTION_CLIENT_ID`、`BILLING_INTROSPECTION_CLIENT_SECRET` | イントロスペクションに使う連携先の認証情報 |
 | `BILLING_INTROSPECTION_AUDIENCE` | billing のリソースの URI。トークンの `aud` にこれが要る |
+| `BILLING_MIN_AAL` | 人のトークンに求めるログインの強さ（NIST SP 800-63B の AAL。`2` なら多要素かパスキー）。既定は求めない |
 | `PAYJP_WEBHOOK_TOKEN` | PAY.JP の Webhook のトークン（`whook_...`） |
 | `PAYJP_SECRET_KEY` | 突き合わせと、支払いの定期課金を調べるときの PAY.JP の API キー（無ければ突き合わせない） |
 | `BILLING_RECONCILE_INTERVAL` | 突き合わせの間隔（既定 `1h`、`0` で止める） |
@@ -315,7 +316,9 @@ Webhook の受け口は `POST /webhooks/stripe` と `POST /webhooks/payjp`。
 - トークン（`BILLING_INTROSPECTION_URL`）: 認可サーバーのイントロスペクションで確かめる。`aud` に
   `BILLING_INTROSPECTION_AUDIENCE` があり、API ごとのスコープ（`/v1/checkout` は `billing:checkout`、`POST /v1/credits/checkout` は `billing:checkout`、`/v1/portal` は
   `billing:portal`、`/v1/invoices` は `billing:invoices`、`POST /v1/usage` は `billing:usage`、`GET /v1/usage` と `GET /v1/credits` は `billing:usage.read`）が要る。トークンに `org_id` があれば、その Org の契約だけを扱える。`org_id` の無い人のトークンは `403 org_required` で断る（サービスアカウントなら、すべての Org を扱える）。送信者制約（DPoP・mTLS）の付いた
-  トークンは受けない。
+  トークンは受けない。`BILLING_MIN_AAL` を設定すると、人のトークンのうち、ログインの強さ（iam の `aal`。iam のフィーチャー `acr` が要る）が
+  足りないか分からないものを `401 insufficient_user_authentication` で断り、`WWW-Authenticate` で求める `acr_values` を返す（RFC 9470）。
+  サービスアカウントと固定の鍵には求めない。
   iam なら、billing をリソースとして登録し（スコープ `billing:checkout`・`billing:portal`・`billing:invoices`・`billing:usage`・`billing:usage.read`）、呼び出す側のサービスアカウントに
   `resource` を付けてトークンを出させる。イントロスペクションには billing 用の機密の連携先を使い、リソースの
   `introspection_clients` に載せる。

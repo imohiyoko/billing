@@ -48,7 +48,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -157,7 +157,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -307,7 +307,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -386,7 +386,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -485,7 +485,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -604,7 +604,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -712,7 +712,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -791,7 +791,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {
@@ -901,7 +901,7 @@
             }
           },
           "401": {
-            "description": "トークンが無いか、受け付けられない",
+            "description": "トークンが無いか、受け付けられない。ログインの強さが足りないときは error が insufficient_user_authentication で、WWW-Authenticate に求める acr_values が入る（RFC 9470）",
             "content": {
               "application/json": {
                 "schema": {

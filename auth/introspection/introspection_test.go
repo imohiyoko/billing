@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,9 @@ func TestAuthenticate(t *testing.T) {
 		"sat_noaud":   `{"active":true,"sub":"sa_1","token_type":"api_key"}`,
 		"sat_expired": `{"active":true,"sub":"sa_1","aud":"https://billing.example","exp":1799999999}`,
 		"user_ok":     `{"active":true,"sub":"u_1","client_id":"portal-app","principal_type":"user","aud":"https://billing.example","org_id":"org_1"}`,
+		"user_weak":   `{"active":true,"sub":"u_1","principal_type":"user","aal":1,"aud":"https://billing.example","org_id":"org_1"}`,
+		"user_mfa":    `{"active":true,"sub":"u_1","principal_type":"user","aal":2,"aud":"https://billing.example","org_id":"org_1"}`,
+		"sat_typed":   `{"active":true,"sub":"sa_1","principal_type":"service_account","aud":"https://billing.example"}`,
 		"sat_dpop":    `{"active":true,"sub":"sa_1","aud":"https://billing.example","cnf":{"jkt":"abc"}}`,
 		"sat_nobody":  `{"active":true,"aud":"https://billing.example"}`,
 		"sat_off":     `{"active":false}`,
@@ -73,6 +77,20 @@ func TestAuthenticate(t *testing.T) {
 	bad.ClientSecret = "wrong"
 	if _, err := bad.Authenticate(ctx, "sat_ok"); err == nil || errors.Is(err, httpapi.ErrUnauthenticated) {
 		t.Errorf("bad client secret: %v", err)
+	}
+	// 強さを求める設定では、足りない人と分からない人を断り、サービスアカウントは通す
+	strong := newAuth()
+	strong.MinAAL = 2
+	for _, tok := range []string{"user_ok", "user_weak"} {
+		var e *httpapi.StepUpError
+		if _, err := strong.Authenticate(ctx, tok); !errors.As(err, &e) || !strings.Contains(e.Challenge, `acr_values="urn:iam:aal2"`) {
+			t.Errorf("%s: %v", tok, err)
+		}
+	}
+	for _, tok := range []string{"user_mfa", "sat_typed"} {
+		if _, err := strong.Authenticate(ctx, tok); err != nil {
+			t.Errorf("%s: %v", tok, err)
+		}
 	}
 	// aud を確かめない設定なら、aud の無いトークンも通る
 	noAud := newAuth()

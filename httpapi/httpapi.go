@@ -81,6 +81,12 @@ type Authenticator interface {
 // ErrUnauthenticated はトークンが受け付けられない。
 var ErrUnauthenticated = errors.New("httpapi: unauthenticated")
 
+// StepUpError は、トークンは使えるが、ログインの強さが足りない。401 と Challenge（WWW-Authenticate。RFC 9470）を返し、
+// 呼び出し元に強いログインのやり直しを促す。
+type StepUpError struct{ Challenge string }
+
+func (e *StepUpError) Error() string { return "httpapi: insufficient user authentication" }
+
 // staticKey は固定の鍵の Authenticator。
 type staticKey string
 
@@ -208,6 +214,7 @@ func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, C
 		}
 		var caller Caller
 		var lastErr error
+		var stepUp *StepUpError
 		found := false
 		for _, au := range a.auths {
 			c, err := au.Authenticate(r.Context(), token)
@@ -215,11 +222,19 @@ func (a *api) auth(scope string, next func(http.ResponseWriter, *http.Request, C
 				caller, found = c, true
 				break
 			}
+			if e := (*StepUpError)(nil); errors.As(err, &e) {
+				stepUp = e
+				continue
+			}
 			if !errors.Is(err, ErrUnauthenticated) {
 				lastErr = err
 			}
 		}
 		switch {
+		case !found && stepUp != nil:
+			w.Header().Set("WWW-Authenticate", stepUp.Challenge)
+			writeError(w, http.StatusUnauthorized, "insufficient_user_authentication", "a stronger authentication is required")
+			return
 		case !found && lastErr != nil:
 			a.logger.Error("billing: could not authenticate the caller", "err", lastErr)
 			writeError(w, http.StatusServiceUnavailable, "auth_unavailable", "could not verify the token")
