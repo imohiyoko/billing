@@ -22,7 +22,7 @@ func TestInvoiceAPI(t *testing.T) {
 	all := []string{httpapi.ScopeInvoices}
 	auth := fakeAuth{"person": {ID: "usr_1", Type: "user", Scopes: all}, "org1": {ID: "sa1", OrgID: "org_1", Scopes: all}, "crm": {ID: "crm", Scopes: all},
 		"checkout": {ID: "c", Scopes: []string{httpapi.ScopeCheckout}}}
-	h := httpapi.Handler(svc, []billing.Provider{&payjp.Provider{WebhookToken: "whook"}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
+	h := handler(t, svc, []billing.Provider{&payjp.Provider{WebhookToken: "whook"}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
 	call := func(method, path, token, body string) (int, string) {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)

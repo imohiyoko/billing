@@ -32,7 +32,7 @@ func TestUsageAPI(t *testing.T) {
 		"org1": {ID: "u1", OrgID: "org_1", Scopes: []string{httpapi.ScopeUsageRead}},
 		"org2": {ID: "u2", OrgID: "org_2", Scopes: []string{httpapi.ScopeUsageRead, httpapi.ScopeUsage}},
 	}
-	h := httpapi.Handler(svc, nil, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
+	h := handler(t, svc, nil, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
 	call := func(method, path, token, body string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

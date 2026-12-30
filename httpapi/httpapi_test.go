@@ -25,7 +25,7 @@ func TestWebhookToSink(t *testing.T) {
 	cat, _ := billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"pln_pro","plan":"pro"}]}`))
 	sink := &rec{}
 	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: sink}
-	h := httpapi.Handler(svc, []billing.Provider{&payjp.Provider{WebhookToken: "whook_test"}}, httpapi.Options{})
+	h := handler(t, svc, []billing.Provider{&payjp.Provider{WebhookToken: "whook_test"}}, httpapi.Options{})
 
 	post := func(path, token, body string) int {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -70,7 +70,7 @@ func (portalOnly) CreatePortal(context.Context, string, string) (string, error) 
 func TestCheckoutAPI(t *testing.T) {
 	cat, _ := billing.LoadCatalog(strings.NewReader(`{"prices":[{"provider":"payjp","price":"pln_pro","plan":"pro"}]}`))
 	svc := &billing.Service{Store: memory.New(), Catalog: cat, Sink: &rec{}}
-	h := httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key"})
+	h := handler(t, svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key"})
 	call := func(path, key, body string) (int, string) {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		if key != "" {
@@ -130,7 +130,7 @@ func TestTokenAuth(t *testing.T) {
 		"person": {ID: "usr_1", Type: "user", Scopes: []string{httpapi.ScopeCheckout}},
 		"org1":   {ID: "sa_org1", OrgID: "org_1", Scopes: []string{httpapi.ScopeCheckout}},
 	}
-	h := httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}})
+	h := handler(t, svc, []billing.Provider{&portalOnly{}}, httpapi.Options{APIKey: "key", Authenticators: []httpapi.Authenticator{auth}})
 	call := func(token, body string) int {
 		req := httptest.NewRequest(http.MethodPost, "/v1/checkout", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -162,7 +162,7 @@ func TestTokenAuth(t *testing.T) {
 	}
 
 	// 固定の鍵が無くても、トークンだけで API を出せる
-	h = httpapi.Handler(svc, []billing.Provider{&portalOnly{}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
+	h = handler(t, svc, []billing.Provider{&portalOnly{}}, httpapi.Options{Authenticators: []httpapi.Authenticator{auth}})
 	if got := call("crm", body("org_1", "")); got != http.StatusOK {
 		t.Fatalf("token only: %d", got)
 	}
