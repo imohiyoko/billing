@@ -487,7 +487,7 @@ func TestLiveSubscription(t *testing.T) {
 		return err
 	})
 
-	w.pollFor(8*time.Minute, "meter adds up", func() error {
+	w.pollFor(4*time.Minute, "meter adds up", func() error {
 		from := time.Now().Truncate(time.Hour).Add(-time.Hour)
 		sum := w.get("/v1/billing/meters/"+w.meter+"/event_summaries", "customer", customer,
 			"start_time", strconv.FormatInt(from.Unix(), 10), "end_time", strconv.FormatInt(from.Add(3*time.Hour).Unix(), 10))
